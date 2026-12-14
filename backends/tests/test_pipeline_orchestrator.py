@@ -77,14 +77,23 @@ def test_blocked_gate_1_stops_pipeline(plugin_dir, passing_gates):
 
 @pytest.mark.parametrize(
     ("name", "version"),
-    [("xcore", "1.2.0"), ("demo-plugin", "9.9.9")],
+    [("xcore", "1.2.0"), ("XCore_SDK", "1.2.0"), ("demo-plugin", "9.9.9")],
 )
-def test_identity_mismatch_rejects(plugin_dir, passing_gates, name, version):
+def test_reserved_name_or_version_mismatch_rejects(plugin_dir, passing_gates, name, version):
     res = _run(plugin_dir, name=name, version=version)
     assert res.status == SubmissionStatus.REJECTED
     assert res.gates[-1].gate == "gate_1b_identity"
 
 
-def test_identity_normalizes_name(plugin_dir, passing_gates):
-    res = _run(plugin_dir, name="Demo Plugin")
+@pytest.mark.parametrize(
+    ("name", "version"),
+    [("Demo Plugin", "1.2.0"), ("my-github-repo", "1.2.0"), ("demo-plugin", "v1.2.0")],
+)
+def test_identity_accepts_repo_name_and_v_prefix(plugin_dir, passing_gates, name, version):
+    res = _run(plugin_dir, name=name, version=version)
     assert res.status == SubmissionStatus.APPROVED
+
+
+def test_unquoted_yaml_version_is_kept_as_text(tmp_path, passing_gates):
+    (tmp_path / "plugin.yaml").write_text("name: demo\nversion: 1.10\n")
+    assert _run(tmp_path, name="demo", version="1.10").status == SubmissionStatus.APPROVED

@@ -133,12 +133,28 @@ def submissions_router(db: Any, events: Any = None) -> APIRouter:
             )
 
             slug = sub.plugin_name.lower().replace(" ", "-")
-            if new_status in ("approved", "manual_review"):
+            # Seule une approbation publie, et elle rend la version installable :
+            # les routes d'installation ne servent que les versions
+            # "auto_published". Remettre en revue ne publie rien.
+            if new_status == "approved":
                 await session.execute(
                     sql_text(
                         "UPDATE market_plugins SET is_published = :pub WHERE slug = :slug"
                     ),
                     {"pub": True, "slug": slug},
+                )
+                await session.execute(
+                    sql_text(
+                        "UPDATE market_plugin_versions SET publish_status = :st "
+                        "WHERE version = :version AND publish_status <> :yanked "
+                        "AND plugin_id = (SELECT id FROM market_plugins WHERE slug = :slug)"
+                    ),
+                    {
+                        "st": "auto_published",
+                        "version": sub.plugin_version,
+                        "yanked": "yanked",
+                        "slug": slug,
+                    },
                 )
             elif new_status == "rejected":
                 await session.execute(

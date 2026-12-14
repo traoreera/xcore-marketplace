@@ -26,28 +26,6 @@ _UPLOAD_DIR = Path(tempfile.gettempdir()) / "xcore_submissions"
 _UPLOAD_DIR.mkdir(exist_ok=True)
 
 
-def _manifest_name_from_zip(zip_path: Path) -> str | None:
-    """Nom déclaré dans le plugin.yaml le moins profond du ZIP (None si absent)."""
-    import zipfile
-
-    import yaml
-
-    try:
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            candidates = [
-                n for n in zf.namelist() if n == "plugin.yaml" or n.endswith("/plugin.yaml")
-            ]
-            if not candidates:
-                return None
-            target = min(candidates, key=lambda x: x.count("/"))
-            data = yaml.safe_load(zf.read(target).decode("utf-8", errors="replace")) or {}
-            name = data.get("name")
-            return str(name).strip() if name else None
-    except Exception as exc:
-        logger.warning("Lecture du nom dans plugin.yaml impossible : %s", exc)
-        return None
-
-
 class LinkGitHubRequest(BaseModel):
     access_token: str
 
@@ -111,9 +89,7 @@ async def _submit_github_tag(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
-    # Le pipeline exige que le nom soumis corresponde au manifeste : on prend
-    # donc le nom déclaré dans plugin.yaml, le nom du repo n'étant qu'un repli.
-    plugin_name = _manifest_name_from_zip(zip_path) or repo_name
+    plugin_name = repo_name
 
     async with db.session() as session:
         sub = Submission(

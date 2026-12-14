@@ -25,6 +25,17 @@ def _http_url_or_none(value: Optional[str]) -> Optional[str]:
     return cleaned
 
 
+_GITHUB_SHORT_RE = __import__("re").compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def _repository_or_none(value: Optional[str]) -> Optional[str]:
+    """Comme _http_url_or_none, mais accepte aussi la forme courte
+    `owner/repo` que la route d'installation sait résoudre vers GitHub."""
+    if value is not None and _GITHUB_SHORT_RE.match(value.strip()):
+        return value.strip()
+    return _http_url_or_none(value)
+
+
 class PluginCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=128)
     description: Optional[str] = None
@@ -33,10 +44,15 @@ class PluginCreate(BaseModel):
     category_ids: List[str] = []
     visibility: str = "public"
 
-    @field_validator("homepage", "repository")
+    @field_validator("homepage")
     @classmethod
-    def _check_urls(cls, value: Optional[str]) -> Optional[str]:
+    def _check_homepage(cls, value: Optional[str]) -> Optional[str]:
         return _http_url_or_none(value)
+
+    @field_validator("repository")
+    @classmethod
+    def _check_repository(cls, value: Optional[str]) -> Optional[str]:
+        return _repository_or_none(value)
 
     @model_validator(mode="after")
     def validate_visibility(self) -> "PluginCreate":
@@ -70,10 +86,15 @@ class PluginUpdate(BaseModel):
     repository: Optional[str] = None
     visibility: Optional[str] = None
 
-    @field_validator("homepage", "repository")
+    @field_validator("homepage")
     @classmethod
-    def _check_urls(cls, value: Optional[str]) -> Optional[str]:
+    def _check_homepage(cls, value: Optional[str]) -> Optional[str]:
         return _http_url_or_none(value)
+
+    @field_validator("repository")
+    @classmethod
+    def _check_repository(cls, value: Optional[str]) -> Optional[str]:
+        return _repository_or_none(value)
 
 
 class PluginAdminUpdate(BaseModel):
@@ -106,6 +127,16 @@ class PluginOut(BaseModel):
 
     @model_validator(mode="after")
     def compute_latest_version(self) -> "PluginOut":
-        if self.latest_version is None and self.versions:
-            self.latest_version = self.versions[0].version
+        # Dernière version INSTALLABLE (mêmes règles que la route install) :
+        # `xcli plugin update` installe ce numéro, il ne doit donc jamais
+        # désigner une version en revue, rejetée ou retirée.
+        if self.latest_version is None:
+            self.latest_version = next(
+                (
+                    v.version
+                    for v in self.versions
+                    if v.publish_status == "auto_published" and not v.is_yanked
+                ),
+                None,
+            )
         return self

@@ -211,7 +211,7 @@ def service_install_router(db: Any, master_key: bytes, ctx: Any) -> APIRouter:
                 .where(
                     ServiceSubmission.service_name == svc.name,
                     ServiceSubmission.service_version == target_version,
-                    ServiceSubmission.source == "github",
+                    ServiceSubmission.source.in_(("github", "ci")),  # CI recompute = même flux GitHub
                     ServiceSubmission.github_branch.isnot(None),
                 )
                 .order_by(ServiceSubmission.created_at.desc())

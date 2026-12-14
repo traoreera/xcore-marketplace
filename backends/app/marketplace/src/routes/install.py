@@ -227,7 +227,7 @@ def install_router(db: Any, master_key: bytes, ctx: Any) -> APIRouter:
                 .where(
                     Submission.plugin_name == plugin.name,
                     Submission.plugin_version == target_version,
-                    Submission.source == "github",
+                    Submission.source.in_(("github", "ci")),  # CI recompute = même flux GitHub
                     Submission.github_branch.isnot(None),
                 )
                 .order_by(Submission.created_at.desc())

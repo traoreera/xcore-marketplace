@@ -23,6 +23,17 @@ def _http_url_or_none(value: Optional[str]) -> Optional[str]:
     return cleaned
 
 
+_GITHUB_SHORT_RE = __import__("re").compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def _repository_or_none(value: Optional[str]) -> Optional[str]:
+    """Comme _http_url_or_none, mais accepte aussi la forme courte
+    `owner/repo` que la route d'installation sait résoudre vers GitHub."""
+    if value is not None and _GITHUB_SHORT_RE.match(value.strip()):
+        return value.strip()
+    return _http_url_or_none(value)
+
+
 class CategoryOut(BaseModel):
     id: str
     name: str
@@ -73,9 +84,15 @@ class ServiceOut(BaseModel):
     def from_orm_with_latest(cls, obj: object) -> "ServiceOut":
         data = cls.model_validate(obj)
         versions = getattr(obj, "versions", [])
-        non_yanked = [v for v in versions if not getattr(v, "is_yanked", False)]
-        if non_yanked:
-            data.latest_version = getattr(non_yanked[0], "version", None)
+        # Dernière version INSTALLABLE (mêmes règles que les routes install) :
+        # xcli s'en sert pour les mises à jour.
+        installable = [
+            v for v in versions
+            if not getattr(v, "is_yanked", False)
+            and getattr(v, "publish_status", None) == "auto_published"
+        ]
+        if installable:
+            data.latest_version = getattr(installable[0], "version", None)
         return data
 
 
@@ -105,9 +122,15 @@ class ServiceSummary(BaseModel):
     def from_orm_with_latest(cls, obj: object) -> "ServiceSummary":
         data = cls.model_validate(obj)
         versions = getattr(obj, "versions", [])
-        non_yanked = [v for v in versions if not getattr(v, "is_yanked", False)]
-        if non_yanked:
-            data.latest_version = getattr(non_yanked[0], "version", None)
+        # Dernière version INSTALLABLE (mêmes règles que les routes install) :
+        # xcli s'en sert pour les mises à jour.
+        installable = [
+            v for v in versions
+            if not getattr(v, "is_yanked", False)
+            and getattr(v, "publish_status", None) == "auto_published"
+        ]
+        if installable:
+            data.latest_version = getattr(installable[0], "version", None)
         return data
 
 
@@ -117,10 +140,15 @@ class ServiceUpdate(BaseModel):
     repository: Optional[str] = None
     visibility: Optional[str] = None
 
-    @field_validator("homepage", "repository")
+    @field_validator("homepage")
     @classmethod
-    def _check_urls(cls, value: Optional[str]) -> Optional[str]:
+    def _check_homepage(cls, value: Optional[str]) -> Optional[str]:
         return _http_url_or_none(value)
+
+    @field_validator("repository")
+    @classmethod
+    def _check_repository(cls, value: Optional[str]) -> Optional[str]:
+        return _repository_or_none(value)
 
 
 class RatingCreate(BaseModel):

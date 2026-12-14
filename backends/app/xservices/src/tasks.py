@@ -12,13 +12,17 @@ from xcore.sdk import task
 logger = logging.getLogger("hub.xservices.tasks")
 
 
-def _http_url(value) -> str | None:
+def _http_url(value, allow_github_short: bool = False) -> str | None:
     """URL http(s) du manifeste, sinon None : ces champs finissent dans un
-    <a href> côté frontend (un `javascript:` y serait un XSS stocké)."""
+    <a href> côté frontend (un `javascript:` y serait un XSS stocké).
+    allow_github_short accepte aussi `owner/repo` (résolu par l'installation)."""
+    import re
     from urllib.parse import urlsplit
 
     if not isinstance(value, str) or not value.strip():
         return None
+    if allow_github_short and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value.strip()):
+        return value.strip()
     try:
         parts = urlsplit(value.strip())
     except ValueError:
@@ -55,7 +59,7 @@ def _extract_service_yaml_meta(zip_path: Path) -> dict:
                 "description": data.get("description") or None,
                 "entry_class": data.get("entry_class") or data.get("module") or None,
                 "homepage": _http_url(data.get("homepage") or data.get("home_url")),
-                "repository": _http_url(data.get("repository") or data.get("repo")),
+                "repository": _http_url(data.get("repository") or data.get("repo"), allow_github_short=True),
             }
     except Exception as exc:
         logger.warning("[task] Impossible d'extraire service.yaml meta : %s", exc)
@@ -230,7 +234,7 @@ async def _run_pipeline(
                 # repository, on utilise le repo GitHub de la soumission (même logique
                 # que app/marketplace/src/tasks.py pour les plugins).
                 if (
-                    sub.source == "github"
+                    sub.source in ("github", "ci")
                     and sub.github_repo
                     and not _meta.get("repository")
                 ):
@@ -274,7 +278,7 @@ async def _run_pipeline(
                 # Docs (README / integration / contributor) : récupérées en direct depuis
                 # le repo GitHub au tag publié — uniquement pour les soumissions "github"
                 # (un ZIP brut soumis sans repo lié n'a pas de doc).
-                if sub.source == "github" and sub.github_repo and sub.github_branch:
+                if sub.source in ("github", "ci") and sub.github_repo and sub.github_branch:
                     try:
                         from app.marketplace.src.services.github import GitHubService as _GHService
                         from .services.doc_extractor import ServiceDocExtractorService

@@ -72,47 +72,67 @@ def _crashed_gate_result(gate_name: str, exc: BaseException) -> GateResult:
 
 
 def _normalize_name(name: str) -> str:
-    return name.strip().lower().replace(" ", "-").replace("_", "-")
+    return name.strip().lower().replace(" ", "").replace("-", "").replace("_", "")
+
+
+def _normalize_version(version: str) -> str:
+    return version.strip().removeprefix("v")
 
 
 def _check_declared_identity(
     source_dir: Path, plugin_name: str, plugin_version: str
 ) -> GateResult:
-    """Compare le nom/la version soumis à ceux du plugin.yaml extrait."""
+    """Contrôle le nom et la version SOUMIS, qui servent au slug et à la
+    version publiée (et non ceux du manifeste, que la gate 1 vérifie déjà).
+
+    - Le nom soumis ne doit pas être un nom réservé XCore, ni s'en approcher
+      (sans ce contrôle, un nom de formulaire `xcore` contournait la gate 1).
+      Il peut en revanche différer du nom du manifeste : les soumissions
+      GitHub utilisent le nom du dépôt comme slug.
+    - La version soumise doit être celle du manifeste (un `v` initial est
+      ignoré) : `xcli plugin update` compare la version publiée à celle du
+      plugin.yaml installé.
+    """
+    from .steps.intake import _PROTECTED_NAMES
+
     started = time.time()
     findings: list[Finding] = []
-    manifest_name = manifest_version = None
+
+    submitted = _normalize_name(plugin_name)
+    reserved = next(
+        (p for p in _PROTECTED_NAMES if _normalize_name(p) == submitted), None
+    )
+    if reserved:
+        findings.append(
+            Finding(
+                message=f"Nom réservé : `{plugin_name}` correspond au composant système `{reserved}`",
+                severity=Severity.CRITICAL,
+                remediation="Choisissez un autre nom de plugin.",
+            )
+        )
+
+    manifest_version = None
     try:
         import yaml
 
-        data = yaml.safe_load(
-            (source_dir / "plugin.yaml").read_text(encoding="utf-8", errors="replace")
+        # BaseLoader : toutes les valeurs restent des chaînes (`version: 1.10`
+        # ne devient pas le flottant 1.1).
+        data = yaml.load(
+            (source_dir / "plugin.yaml").read_text(encoding="utf-8", errors="replace"),
+            Loader=yaml.BaseLoader,
         ) or {}
-        manifest_name = str(data.get("name") or "")
         manifest_version = str(data.get("version") or "")
     except Exception as exc:  # manifeste absent/illisible : déjà signalé par la gate 1
         findings.append(
             Finding(
-                message=f"Impossible de lire plugin.yaml pour vérifier l'identité : {exc}",
+                message=f"Impossible de lire plugin.yaml pour vérifier la version : {exc}",
                 severity=Severity.CRITICAL,
             )
         )
 
-    if manifest_name is not None and _normalize_name(manifest_name) != _normalize_name(
-        plugin_name
-    ):
-        findings.append(
-            Finding(
-                message=(
-                    f"Le nom soumis `{plugin_name}` ne correspond pas au nom du "
-                    f"manifeste `{manifest_name}`"
-                ),
-                severity=Severity.CRITICAL,
-                file="plugin.yaml",
-                remediation="Soumettez le plugin sous le nom déclaré dans plugin.yaml.",
-            )
-        )
-    if manifest_version is not None and manifest_version.strip() != plugin_version.strip():
+    if manifest_version is not None and _normalize_version(
+        manifest_version
+    ) != _normalize_version(plugin_version):
         findings.append(
             Finding(
                 message=(
