@@ -24,14 +24,17 @@ Deux passes complémentaires :
 from __future__ import annotations
 
 import ast as _ast
-import json
 import logging
-import sys
 import textwrap
 import time
 from pathlib import Path
 
-from ..common import _run_async, _xcore_manifest
+from ..common import (
+    _xcore_manifest,
+    new_sandbox_nonce,
+    parse_sandbox_result,
+    run_untrusted_python,
+)
 from ..models import (
     SCORE_AUTO_REJECT,
     SCORE_MAP,
@@ -265,6 +268,11 @@ def _ast_scan(source_dir: Path, allowed_imports: set[str]) -> tuple[list[Finding
 _SANDBOX_SCRIPT = textwrap.dedent("""\
 import sys, json, os, traceback
 
+# Fournis par run_untrusted_python ; retirés de l'environnement avant
+# d'importer le plugin pour qu'il ne puisse pas forger la ligne de résultat.
+_NONCE = os.environ.pop("XCORE_SANDBOX_NONCE", "")
+_PLUGIN_DIR = os.environ.pop("XCORE_SANDBOX_PLUGIN_DIR")
+
 _intercepted = []
 
 # ── Monkey-patch os ────────────────────────────────────────────────────────
@@ -313,7 +321,9 @@ _sp.call  = _trap_call
 _sp.Popen = _TrapPopen
 
 # ── Patch os.exec* ─────────────────────────────────────────────────────────
-for _fn in ("execve","execvp","execvpe","execl","execle","execlp","execlpe"):
+for _fn in ("execv","execve","execvp","execvpe","execl","execle","execlp","execlpe",
+            "posix_spawn","posix_spawnp","spawnl","spawnle","spawnlp","spawnlpe",
+            "spawnv","spawnve","spawnvp","spawnvpe"):
     if hasattr(os, _fn):
         def _make_trap(name):
             def _trap(*a, **kw):
@@ -322,7 +332,7 @@ for _fn in ("execve","execvp","execvpe","execl","execle","execlp","execlpe"):
         setattr(os, _fn, _make_trap(_fn))
 
 # ── Tentative d'import du plugin ───────────────────────────────────────────
-sys.path.insert(0, {plugin_dir!r})
+sys.path.insert(0, _PLUGIN_DIR)
 _entry = {entry_module!r}
 
 try:
@@ -331,10 +341,11 @@ try:
     result = {{"status": "ok", "intercepted": _intercepted}}
 except ImportError as e:
     result = {{"status": "import_error", "msg": str(e), "intercepted": _intercepted}}
-except Exception as e:
+except BaseException as e:  # y compris SystemExit levé par le plugin
     result = {{"status": "error", "msg": str(e), "intercepted": _intercepted}}
 
-print(json.dumps(result))
+sys.stdout.write(_NONCE + " " + json.dumps(result) + "\\n")
+sys.stdout.flush()
 """)
 
 
@@ -353,15 +364,11 @@ async def _runtime_scan(
     entry_point_str = str(getattr(manifest, "entry_point", "src/main.py")).replace("\\", "/")
     entry_module = entry_point_str.removesuffix(".py").replace("/", ".")
 
-    script = _SANDBOX_SCRIPT.format(
-        plugin_dir=str(source_dir),
-        entry_module=entry_module,
-    )
+    script = _SANDBOX_SCRIPT.format(entry_module=entry_module)
+    nonce = new_sandbox_nonce()
 
-    rc, stdout, stderr = await _run_async(
-        [sys.executable, "-c", script],
-        timeout=timeout,
-        cwd=str(source_dir),
+    rc, stdout, stderr = await run_untrusted_python(
+        script, source_dir, timeout=timeout, nonce=nonce
     )
 
     if rc == -1:
@@ -379,13 +386,24 @@ async def _runtime_scan(
         score += SCORE_MAP[Severity.MEDIUM]
         return findings, score
 
-    # Parse le résultat JSON
-    try:
-        last_line = stdout.strip().split("\n")[-1] if stdout.strip() else "{}"
-        result = json.loads(last_line)
-    except (json.JSONDecodeError, IndexError):
-        logger.debug("[gate_11/sandbox] stdout non-JSON : %r", stdout[:200])
-        return findings, score  # pas de résultat utilisable, ignore
+    result = parse_sandbox_result(stdout, nonce)
+    if result is None:
+        # Pas de résultat signé par le harnais : le plugin a tué le processus
+        # (os._exit, signal, rlimit…) ou bricolé sa sortie. Fail-closed.
+        logger.warning("[gate_11/sandbox] aucun résultat du harnais (rc=%s)", rc)
+        findings.append(
+            Finding(
+                message=f"[SANDBOX] Le processus de validation s'est arrêté sans résultat (code {rc})",
+                severity=Severity.MEDIUM,
+                code=stderr.strip()[-300:] or None,
+                remediation=(
+                    "L'import du plugin ne doit pas terminer le processus "
+                    "(sys.exit, os._exit) ni dépasser les limites mémoire/CPU."
+                ),
+            )
+        )
+        score += SCORE_MAP[Severity.MEDIUM]
+        return findings, score
 
     status = result.get("status", "")
     intercepted: list[dict] = result.get("intercepted", [])
@@ -472,6 +490,13 @@ async def gate_11(source_dir: Path, sandbox_timeout: int = 12) -> GateResult:
             score += rt_score
         except Exception as exc:
             logger.warning("[gate_11] Erreur sandbox runtime : %s", exc)
+            findings.append(
+                Finding(
+                    message=f"[SANDBOX] Passe runtime impossible : {type(exc).__name__}",
+                    severity=Severity.MEDIUM,
+                )
+            )
+            score += SCORE_MAP[Severity.MEDIUM]
     else:
         findings.append(
             Finding(

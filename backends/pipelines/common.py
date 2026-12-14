@@ -72,6 +72,156 @@ async def _run_async(
         return 1, "", str(e)
 
 
+# ── Exécution de code non fiable (gates 5 et 11) ─────────────────────────────
+#
+# Le code d'un plugin soumis ne doit jamais tourner avec les privilèges du
+# worker. Ce n'est PAS une sandbox complète (pas de conteneur, même uid), mais
+# chaque exécution :
+#   - travaille sur une COPIE du code (le plugin ne peut pas réécrire les
+#     fichiers que les autres gates analysent en parallèle) ;
+#   - reçoit un environnement vidé (pas de DATABASE_URL, REDIS_URL, clés…) ;
+#   - lance python en mode isolé (-I : ni le cwd ni PYTHON* dans sys.path, un
+#     `json.py` du plugin ne peut donc plus remplacer le module du harnais) ;
+#   - a des rlimits (mémoire, CPU, taille de fichier, descripteurs, pas de core) ;
+#   - tourne dans son propre groupe de processus, tué entièrement au timeout ;
+#   - n'a pas de réseau si les namespaces utilisateur sont disponibles.
+
+import os as _os
+import secrets as _secrets
+import shutil as _shutil
+import tempfile as _tempfile
+
+_SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
+_unshare_ok: bool | None = None
+
+
+def _network_isolation_prefix() -> list[str]:
+    """Préfixe `unshare` coupant le réseau, si le noyau le permet (sinon [])."""
+    global _unshare_ok
+    if _unshare_ok is None:
+        exe = _shutil.which("unshare")
+        _unshare_ok = False
+        if exe:
+            try:
+                probe = subprocess.run(
+                    [exe, "--user", "--map-root-user", "--net", "true"],
+                    capture_output=True,
+                    timeout=5,
+                )
+                _unshare_ok = probe.returncode == 0
+            except Exception:
+                _unshare_ok = False
+        if not _unshare_ok:
+            logger.warning(
+                "[sandbox] namespaces indisponibles : le code des plugins garde "
+                "l'accès réseau pendant la validation"
+            )
+    return ["unshare", "--user", "--map-root-user", "--net"] if _unshare_ok else []
+
+
+def _limits_preexec(memory_mb: int, cpu_seconds: int):
+    def _apply() -> None:
+        import resource
+
+        mem = memory_mb * 1024 * 1024
+        for res, value in (
+            (resource.RLIMIT_AS, mem),
+            (resource.RLIMIT_CPU, cpu_seconds),
+            (resource.RLIMIT_FSIZE, 50 * 1024 * 1024),
+            (resource.RLIMIT_NOFILE, 256),
+            (resource.RLIMIT_CORE, 0),
+        ):
+            resource.setrlimit(res, (value, value))
+
+    return _apply
+
+
+def new_sandbox_nonce() -> str:
+    """Marqueur aléatoire préfixant la ligne de résultat du harnais."""
+    return _secrets.token_hex(16)
+
+
+async def run_untrusted_python(
+    script: str,
+    source_dir: Path,
+    timeout: int,
+    nonce: str,
+    memory_mb: int = 1024,
+) -> tuple[int, str, str]:
+    """Exécute `script` (qui importe le plugin) dans un environnement restreint.
+
+    Le script lit dans son environnement XCORE_SANDBOX_PLUGIN_DIR (la copie du
+    code à importer) et XCORE_SANDBOX_NONCE, qu'il doit retirer de os.environ
+    avant d'importer le plugin et utiliser comme préfixe de sa ligne de résultat.
+    Retourne (returncode, stdout, stderr) ; rc == -1 en cas de timeout.
+    """
+    import signal
+
+    workdir = Path(_tempfile.mkdtemp(prefix="xcore_exec_"))
+    try:
+        plugin_copy = workdir / "plugin"
+        _shutil.copytree(source_dir, plugin_copy, symlinks=True)
+        home = workdir / "home"
+        home.mkdir()
+
+        env = {
+            "PATH": _SAFE_PATH,
+            "HOME": str(home),
+            "TMPDIR": str(home),
+            "LANG": "C.UTF-8",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "XCORE_SANDBOX_NONCE": nonce,
+            "XCORE_SANDBOX_PLUGIN_DIR": str(plugin_copy),
+        }
+        cmd = _network_isolation_prefix() + [
+            sys.executable,
+            "-I",
+            "-c",
+            script,
+        ]
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            stdin=asyncio.subprocess.DEVNULL,
+            cwd=str(home),
+            env=env,
+            start_new_session=True,
+            preexec_fn=_limits_preexec(memory_mb, timeout + 2),
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            try:
+                _os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+            return -1, "", f"Timeout après {timeout}s"
+        return (
+            proc.returncode,
+            stdout.decode("utf-8", errors="replace"),
+            stderr.decode("utf-8", errors="replace"),
+        )
+    finally:
+        _shutil.rmtree(workdir, ignore_errors=True)
+
+
+def parse_sandbox_result(stdout: str, nonce: str) -> dict | None:
+    """Dernière ligne de stdout portant le nonce, décodée ; None si absente."""
+    import json
+
+    prefix = f"{nonce} "
+    for line in reversed(stdout.splitlines()):
+        if line.startswith(prefix):
+            try:
+                data = json.loads(line[len(prefix):])
+            except json.JSONDecodeError:
+                return None
+            return data if isinstance(data, dict) else None
+    return None
+
+
 import re as _re
 
 # Valeurs mock par défaut selon le nom de la variable.

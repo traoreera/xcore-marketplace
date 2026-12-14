@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import textwrap
 import time
 from pathlib import Path
 
-from ..common import _run_async
+from ..common import new_sandbox_nonce, parse_sandbox_result, run_untrusted_python
 from ..models import (
     SCORE_AUTO_REJECT,
     SCORE_MAP,
@@ -61,7 +60,6 @@ async def _gate5_legacy(
     findings: list[Finding],
 ) -> tuple[int, list[Finding]]:
     """Validation minimale pour les plugins au format Legacy."""
-    import sys
 
     score = 0
     findings.append(
@@ -75,24 +73,21 @@ async def _gate5_legacy(
     module_name = entry_point_str.removesuffix(".py").replace("/", ".")
 
     check_script = textwrap.dedent(f"""
-        import sys, json, importlib
-        sys.path.insert(0, {str(source_dir)!r})
-        try:
-            import resource
-            resource.setrlimit(resource.RLIMIT_AS, (256*1024*1024,)*2)
-        except Exception:
-            pass
+        import sys, json, os, importlib
+        _NONCE = os.environ.pop("XCORE_SANDBOX_NONCE", "")
+        sys.path.insert(0, os.environ.pop("XCORE_SANDBOX_PLUGIN_DIR"))
         try:
             importlib.import_module({module_name!r})
-            print(json.dumps({{"status": "ok"}}))
-        except Exception as e:
-            print(json.dumps({{"status": "error", "msg": str(e)}}))
+            _res = {{"status": "ok"}}
+        except BaseException as e:
+            _res = {{"status": "error", "msg": str(e)}}
+        sys.stdout.write(_NONCE + " " + json.dumps(_res) + "\\n")
+        sys.stdout.flush()
     """)
 
-    rc, stdout, stderr = await _run_async(
-        [sys.executable, "-c", check_script],
-        timeout=timeout,
-        cwd=str(source_dir),
+    nonce = new_sandbox_nonce()
+    rc, stdout, stderr = await run_untrusted_python(
+        check_script, source_dir, timeout=timeout, nonce=nonce, memory_mb=256
     )
 
     if rc == -1:
@@ -116,19 +111,25 @@ async def _gate5_legacy(
         )
         score += SCORE_MAP[Severity.MEDIUM]
     else:
-        try:
-            out = json.loads(stdout.strip().split("\n")[-1])
-            if out.get("status") != "ok":
-                findings.append(
-                    Finding(
-                        f"Erreur lors du chargement : {out.get('msg', '?')}",
-                        Severity.MEDIUM,
-                        remediation="Corrigez l'exception levée à l'import du plugin.",
-                    )
+        out = parse_sandbox_result(stdout, nonce)
+        if out is None:
+            findings.append(
+                Finding(
+                    "Le chargement du plugin s'est terminé sans résultat de validation",
+                    Severity.MEDIUM,
+                    remediation="L'import du plugin ne doit pas terminer le processus (sys.exit, os._exit).",
                 )
-                score += SCORE_MAP[Severity.MEDIUM]
-        except json.JSONDecodeError:
-            pass
+            )
+            score += SCORE_MAP[Severity.MEDIUM]
+        elif out.get("status") != "ok":
+            findings.append(
+                Finding(
+                    f"Erreur lors du chargement : {out.get('msg', '?')}",
+                    Severity.MEDIUM,
+                    remediation="Corrigez l'exception levée à l'import du plugin.",
+                )
+            )
+            score += SCORE_MAP[Severity.MEDIUM]
 
     if "socket." in stderr or "urllib.request" in stderr:
         findings.append(
