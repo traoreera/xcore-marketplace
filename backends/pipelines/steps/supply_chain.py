@@ -23,6 +23,26 @@ logger = logging.getLogger("hub.marketplace.gates")
 
 _URL_DEP_RE = re.compile(r"(https?://\S+|git\+\S+)")
 
+# Options pip dans un requirements.txt qui changent la source des paquets ou
+# incluent d'autres fichiers : jamais légitimes dans un plugin soumis.
+_PIP_OPTION_RE = re.compile(
+    r"^\s*(-e|--editable|-i|--index-url|--extra-index-url|-f|--find-links"
+    r"|-r|--requirement|-c|--constraint|--trusted-host)\b"
+)
+
+
+def _audit_unavailable(reason: str, detail: str = "") -> Finding:
+    """Fail-closed : un audit impossible n'est pas un audit réussi."""
+    return Finding(
+        f"Audit des dépendances impossible : {reason}",
+        Severity.MEDIUM,
+        code=detail[:200] or None,
+        remediation=(
+            "Fournissez un requirements.txt dont toutes les dépendances sont "
+            "épinglées (`paquet==version`), par exemple via `pip freeze` ou `pip-compile`."
+        ),
+    )
+
 
 async def gate_3(source_dir: Path) -> GateResult:
     started = time.time()
@@ -46,12 +66,31 @@ async def gate_3(source_dir: Path) -> GateResult:
         score += SCORE_MAP[Severity.MEDIUM]
         return make_result("gate_3_supply_chain", GateStatus.FAILED, score, findings, started)
 
-    target_file = req if req.exists() else pyp
+    if not req.exists():
+        # pip-audit ne sait auditer un pyproject.toml qu'en installant le projet
+        # (donc en exécutant du code du développeur) : on ne le fait pas.
+        findings.append(
+            _audit_unavailable("seul un pyproject.toml est fourni (requirements.txt requis)")
+        )
+        score += SCORE_MAP[Severity.MEDIUM]
+        return make_result("gate_3_supply_chain", GateStatus.FAILED, score, findings, started)
+
+    target_file = req
     target = str(target_file)
     logger.info(f"[gate_3] Audit supply chain sur {target_file.name}")
 
+    # --no-deps --disable-pip : pip-audit lit les versions épinglées sans rien
+    # installer. Sans ces options il crée un venv et y installe les dépendances
+    # du développeur, ce qui exécute leur setup.py sur le worker.
     rc, stdout, stderr = _run(
-        [tool_path("pip-audit"), "--requirement", target, "--format", "json", "--progress-spinner", "off"],
+        [
+            tool_path("pip-audit"),
+            "--requirement", target,
+            "--no-deps",
+            "--disable-pip",
+            "--format", "json",
+            "--progress-spinner", "off",
+        ],
         timeout=120,
     )
 
@@ -113,21 +152,40 @@ async def gate_3(source_dir: Path) -> GateResult:
 
         except json.JSONDecodeError as e:
             logger.warning(f"[gate_3] Parse pip-audit JSON échoué : {e}")
-    elif stderr:
-        stderr_short = stderr.strip()[:200]
+            findings.append(_audit_unavailable("sortie de pip-audit illisible"))
+            score += SCORE_MAP[Severity.MEDIUM]
+    else:
+        # Dépendance non épinglée, outil absent, timeout… : on ne sait pas
+        # si les dépendances sont saines, donc revue manuelle.
+        errors = [l for l in stderr.splitlines() if "ERROR" in l or "Timeout" in l]
         findings.append(
-            Finding(
-                f"pip-audit n'a pas pu s'exécuter correctement",
-                Severity.INFO,
-                code=stderr_short,
-                remediation="Vérifiez que pip-audit est installé : `pip install pip-audit`",
+            _audit_unavailable(
+                "pip-audit a échoué",
+                "\n".join(errors) or stderr.strip(),
             )
         )
+        score += SCORE_MAP[Severity.MEDIUM]
 
     # Dépendances par URL directe (non vérifiables / non reproductibles)
     if req.exists():
         content = req.read_text(errors="ignore")
         for lineno, line in enumerate(content.splitlines(), 1):
+            if _PIP_OPTION_RE.match(line):
+                findings.append(
+                    Finding(
+                        message="Option pip interdite dans requirements.txt",
+                        severity=Severity.HIGH,
+                        file="requirements.txt",
+                        line=lineno,
+                        code=line.strip(),
+                        remediation=(
+                            "Retirez les options d'index, d'inclusion ou d'installation "
+                            "éditable : seules des lignes `paquet==version` sont acceptées."
+                        ),
+                    )
+                )
+                score += SCORE_MAP[Severity.HIGH]
+                continue
             urls = _URL_DEP_RE.findall(line)
             for url in urls:
                 findings.append(
