@@ -38,6 +38,20 @@ from .services.token_crypto import OAuthTokenCipher
 logger = get_logger('auth')
 
 
+
+class _UnavailableEmail:
+    """Remplace l'extension email quand le SMTP est indisponible au démarrage."""
+
+    def add_template(self, *args, **kwargs) -> None:
+        return None
+
+    async def send(self, *args, **kwargs) -> bool:
+        return False
+
+    def queue(self, *args, **kwargs) -> bool:
+        return False
+
+
 class Plugin(IPCCommands, AutoDispatchMixin, TrustedBase):
 
     async def _initialize_tables(self, db) -> None:
@@ -93,7 +107,19 @@ class Plugin(IPCCommands, AutoDispatchMixin, TrustedBase):
             refresh_expire_days=refresh_exp,
         )
 
-        email_ext = self.get_service("ext.email")
+        # Un SMTP injoignable au démarrage (panne, identifiants refusés) met
+        # l'extension email en mode dégradé : elle n'est alors pas publiée et
+        # get_service lève KeyError. Sans repli, le plugin auth échouait, et
+        # avec lui TOUS les plugins qui en dépendent (marketplace entière hors
+        # service). On continue sans emails, en le signalant.
+        try:
+            email_ext = self.get_service("ext.email")
+        except KeyError:
+            logger.error(
+                "[auth] Service email indisponible au démarrage — les emails "
+                "(vérification, invitations, mot de passe) ne seront pas envoyés"
+            )
+            email_ext = _UnavailableEmail()
         self._email_service = AuthEmailService(
             app_name=app_name,
             email_ext=email_ext,
