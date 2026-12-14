@@ -113,6 +113,45 @@ def plugins_router(db: Any, ctx: Any) -> APIRouter:
                 "has_more": offset + limit < total,
             }
 
+    @router.get("/{slug}/versions/{version}/security")
+    async def version_security(
+        slug: str,
+        version: str,
+        viewer: Optional[AuthPayload] = Depends(_optional_user),
+    ) -> Any:
+        """Résumé public du rapport de sécurité d'une version installable
+        (verdict par étape, nombre d'alertes, empreinte) — sans le détail
+        des alertes, réservé au propriétaire."""
+        from ..services.security_summary import public_security_summary
+        from ..services.versions import find_version, is_installable
+
+        viewer_id = viewer["sub"] if viewer else None
+        async with db.session() as session:
+            svc = PluginService(session)
+            plugin = await svc.get_by_slug(slug)
+            if plugin is None or not await svc.can_view(
+                plugin, viewer_id, _viewer_tenant_ids(viewer)
+            ):
+                raise HTTPException(status_code=404, detail="Plugin introuvable")
+            target = find_version(plugin.versions, version)
+            if target is None or not is_installable(target):
+                raise HTTPException(status_code=404, detail="Version introuvable ou non installable")
+            sub = await session.scalar(
+                select(Submission)
+                .where(
+                    Submission.plugin_name == plugin.name,
+                    Submission.plugin_version == target.version,
+                    Submission.status == "approved",
+                )
+                .order_by(Submission.created_at.desc())
+                .limit(1)
+            )
+            return public_security_summary(
+                sub.report_json if sub else None,
+                version=target.version,
+                merkle_root=target.merkle_root,
+            )
+
     @router.get("/{slug}", response_model=PluginOut)
     async def get_plugin(
         slug: str,

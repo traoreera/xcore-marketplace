@@ -12,28 +12,10 @@ from xcore.sdk import task
 logger = logging.getLogger("hub.marketplace.tasks")
 
 
-_GITHUB_REPO_RE = None
 
 
-def _github_repo_url(value) -> str | None:
-    """`https://github.com/owner/repo` normalisé, ou None si `value` n'est pas
-    un dépôt GitHub (URL github.com ou forme courte owner/repo). L'installation
-    télécharge le code depuis l'API GitHub : un autre hébergeur serait
-    ininstallable."""
-    import re
-
-    global _GITHUB_REPO_RE
-    if _GITHUB_REPO_RE is None:
-        _GITHUB_REPO_RE = re.compile(
-            r"(?:https?://(?:www\.)?github\.com/)?([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?",
-            re.IGNORECASE,
-        )
-    if not isinstance(value, str):
-        return None
-    m = _GITHUB_REPO_RE.fullmatch(value.strip())
-    if not m or m.group(1) in (".", "..") or m.group(2) in (".", ".."):
-        return None
-    return f"https://github.com/{m.group(1)}/{m.group(2)}"
+from app.marketplace.src.services.repository import github_repo_url as _github_repo_url  # noqa: E402
+from app.marketplace.src.services.versions import is_stable_number  # noqa: E402
 
 
 def _http_url(value, allow_github_short: bool = False) -> str | None:
@@ -362,7 +344,7 @@ async def _run_pipeline(
                     version=plugin_version,
                     anomaly_score=result.anomaly_score,
                     merkle_root=result.merkle_root,
-                    is_stable=(result.status == SubmissionStatus.APPROVED),
+                    is_stable=is_stable_number(plugin_version),
                 )
                 publish_status = pv.publish_status
 

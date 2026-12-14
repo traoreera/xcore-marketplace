@@ -20,6 +20,21 @@ def is_installable(version) -> bool:
     return version.publish_status == "auto_published" and not version.is_yanked
 
 
+def is_stable_number(value: Optional[str]) -> bool:
+    """Stable = numéro PEP 440 sans pré-version ni dev (1.2.0, pas 1.2.0b1).
+
+    Ne dépend pas de la décision du pipeline : une version approuvée après
+    revue manuelle est aussi stable qu'une version publiée automatiquement."""
+    raw = (value or "").strip()
+    if raw[:1] in ("v", "V"):
+        raw = raw[1:]
+    try:
+        parsed = Version(raw)
+    except InvalidVersion:
+        return False
+    return not (parsed.is_prerelease or parsed.is_devrelease)
+
+
 def version_key(value: Optional[str]) -> tuple:
     """Clé de tri PEP 440 (un préfixe « v » est ignoré). Un numéro non
     conforme se classe sous tous les numéros valides."""

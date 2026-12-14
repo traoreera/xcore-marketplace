@@ -95,12 +95,36 @@ def plugins_router(db: Any, events: Any = None) -> APIRouter:
         current_user: AuthPayload = Depends(require_permission("plugin:approve")),
     ) -> None:
         async with db.session() as session:
-            result = await session.execute(
-                sql_text("UPDATE market_plugins SET is_published = :pub WHERE slug = :slug"),
-                {"pub": published, "slug": slug},
-            )
-            if result.rowcount == 0:
+            plugin = (
+                await session.execute(
+                    sql_text("SELECT id FROM market_plugins WHERE slug = :slug"),
+                    {"slug": slug},
+                )
+            ).fetchone()
+            if plugin is None:
                 raise HTTPException(status_code=404, detail="Plugin introuvable")
+            if published:
+                # « Publier » ne fait qu'afficher au catalogue : sans version
+                # approuvée, la fiche serait visible mais rien d'installable.
+                installable = (
+                    await session.execute(
+                        sql_text(
+                            "SELECT COUNT(*) FROM market_plugin_versions "
+                            "WHERE plugin_id = :pid AND publish_status = 'auto_published' "
+                            "AND is_yanked = :no"
+                        ),
+                        {"pid": plugin.id, "no": False},
+                    )
+                ).scalar()
+                if not installable:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Aucune version approuvée : approuvez d'abord une soumission",
+                    )
+            await session.execute(
+                sql_text("UPDATE market_plugins SET is_published = :pub WHERE id = :id"),
+                {"pub": published, "id": plugin.id},
+            )
             await session.commit()
 
         if events:
@@ -147,6 +171,17 @@ def plugins_router(db: Any, events: Any = None) -> APIRouter:
             )
             if result.rowcount == 0:
                 raise HTTPException(status_code=404, detail="Version introuvable")
+            # Plus de version installable → la fiche quitte le catalogue.
+            await session.execute(
+                sql_text(
+                    "UPDATE market_plugins SET is_published = ("
+                    " SELECT COUNT(*) FROM market_plugin_versions v"
+                    " WHERE v.plugin_id = market_plugins.id"
+                    " AND v.publish_status = 'auto_published' AND v.is_yanked = :no"
+                    ") > 0 WHERE slug = :slug"
+                ),
+                {"slug": slug, "no": False},
+            )
             await session.commit()
 
     # ── Développeurs ──────────────────────────────────────────────────────────

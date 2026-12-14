@@ -78,6 +78,44 @@ def services_router(db: Any) -> APIRouter:
             items = await ServiceService(session).list_by_developer(user["sub"])
             return [ServiceSummary.from_orm_with_latest(s) for s in items]
 
+    @router.get("/{slug}/versions/{version}/security")
+    async def version_security(
+        slug: str,
+        version: str,
+        viewer: Optional[AuthPayload] = Depends(_optional_user),
+    ) -> Any:
+        """Résumé public du rapport de sécurité d'une version installable."""
+        from app.marketplace.src.services.security_summary import public_security_summary
+        from app.marketplace.src.services.versions import find_version, is_installable
+
+        viewer_id = viewer["sub"] if viewer else None
+        async with db.session() as session:
+            svc_service = ServiceService(session)
+            svc = await svc_service.get_by_slug(slug)
+            if svc is None or not await svc_service.can_view(
+                svc, viewer_id, _viewer_tenant_ids(viewer)
+            ):
+                raise HTTPException(status_code=404, detail="Extension introuvable")
+            target = find_version(svc.versions, version)
+            if target is None or not is_installable(target):
+                raise HTTPException(status_code=404, detail="Version introuvable ou non installable")
+            sub = await session.scalar(
+                select(ServiceSubmission)
+                .where(
+                    ServiceSubmission.developer_id == svc.developer_id,
+                    ServiceSubmission.service_name == svc.name,
+                    ServiceSubmission.service_version == target.version,
+                    ServiceSubmission.status == "approved",
+                )
+                .order_by(ServiceSubmission.created_at.desc())
+                .limit(1)
+            )
+            return public_security_summary(
+                sub.report_json if sub else None,
+                version=target.version,
+                merkle_root=target.merkle_root,
+            )
+
     @router.get("/{slug}", response_model=ServiceOut)
     async def get_service(
         slug: str,

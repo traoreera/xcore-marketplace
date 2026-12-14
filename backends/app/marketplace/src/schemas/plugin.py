@@ -25,15 +25,12 @@ def _http_url_or_none(value: Optional[str]) -> Optional[str]:
     return cleaned
 
 
-_GITHUB_SHORT_RE = __import__("re").compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-
-
 def _repository_or_none(value: Optional[str]) -> Optional[str]:
-    """Comme _http_url_or_none, mais accepte aussi la forme courte
-    `owner/repo` que la route d'installation sait résoudre vers GitHub."""
-    if value is not None and _GITHUB_SHORT_RE.match(value.strip()):
-        return value.strip()
-    return _http_url_or_none(value)
+    """GitHub uniquement (URL ou owner/repo), normalisé en
+    https://github.com/owner/repo — voir services/repository.py."""
+    from app.marketplace.src.services.repository import repository_field
+
+    return repository_field(value)
 
 
 class PluginCreate(BaseModel):
