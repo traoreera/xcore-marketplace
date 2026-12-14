@@ -131,12 +131,8 @@ class PluginOut(BaseModel):
         # `xcli plugin update` installe ce numéro, il ne doit donc jamais
         # désigner une version en revue, rejetée ou retirée.
         if self.latest_version is None:
-            self.latest_version = next(
-                (
-                    v.version
-                    for v in self.versions
-                    if v.publish_status == "auto_published" and not v.is_yanked
-                ),
-                None,
-            )
+            from ..services.versions import latest_installable
+
+            latest = latest_installable(self.versions)
+            self.latest_version = latest.version if latest is not None else None
         return self

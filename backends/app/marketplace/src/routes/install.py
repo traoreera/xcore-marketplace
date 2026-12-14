@@ -16,6 +16,7 @@ from uuid import uuid4
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Query, status
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 
 from ..models.github import DeveloperGitHubToken
@@ -26,10 +27,8 @@ from ..services.plugin import PluginService
 logger = logging.getLogger("hub.marketplace.install")
 
 
-def _is_installable(version) -> bool:
-    """Seules les versions approuvées (auto ou par un admin) et non retirées
-    sont installables — jamais une version en revue manuelle ou rejetée."""
-    return version.publish_status == "auto_published" and not version.is_yanked
+from ..services.versions import find_version, is_installable as _is_installable
+from ..services.versions import latest_installable, newer_installable, version_key
 
 _INSTALL_TMP = Path(tempfile.gettempdir()) / "xcore_install"
 _INSTALL_TMP.mkdir(exist_ok=True)
@@ -61,31 +60,56 @@ async def _resolve_api_key_for_plugin(raw_key: str, slug: str, ctx: Any) -> str:
     vérification is_active, last_used_at) — deux implémentations du même
     contrôle d'accès à faire évoluer en synchronie, exactement le genre de
     duplication qui finit par diverger silencieusement."""
+    response = await _authenticate_key(raw_key, ctx)
+    error = _key_scope_error(response, slug)
+    if error is not None:
+        raise HTTPException(status_code=403, detail=error)
+    return response["user_id"]
+
+
+async def _authenticate_key(raw_key: str, ctx: Any) -> dict:
+    """Réponse de xdevkeys pour une clé valide, sinon 401."""
     response = await ctx("xdevkeys", "devkeys.authenticate", {"raw_key": raw_key})
     if response.get("status") != "ok":
         raise HTTPException(status_code=401, detail="Clé API invalide ou révoquée")
-    # Clé "personnelle" (obtenue via xcli login / device-flow, voir
-    # app/xdevkeys/src/routes/device.py) — pas de projet, valide pour
-    # N'IMPORTE QUEL plugin public. Le contrôle de visibilité privé
-    # (2bis, plus bas dans install_plugin) reste appliqué normalement :
-    # il ne dépend que de user_id, pas de ce rattachement projet.
+    return response
+
+
+def _key_scope_error(response: dict, slug: str) -> str | None:
+    """None si la clé authentifiée peut agir sur ce plugin, sinon la raison.
+
+    Clé "personnelle" (obtenue via xcli login / device-flow, voir
+    app/xdevkeys/src/routes/device.py) — pas de projet, valide pour
+    N'IMPORTE QUEL plugin ; la visibilité privée reste contrôlée à part
+    (_can_access), elle ne dépend que de user_id."""
     if response.get("is_personal"):
-        return response["user_id"]
+        return None
     if response.get("project_id") is None:
-        raise HTTPException(
-            status_code=403,
-            detail="Cette clé n'est rattachée à aucun projet de déploiement. "
+        return (
+            "Cette clé n'est rattachée à aucun projet de déploiement. "
             "Créez un projet (POST /xdevkeys/projects) et une clé pour ce "
-            "projet avant d'installer un plugin.",
+            "projet avant d'installer un plugin."
         )
     if response.get("project_kind") != "plugin" or response.get("project_slug") != slug:
-        raise HTTPException(
-            status_code=403,
-            detail=f"Cette clé est rattachée au projet '{response.get('project_slug')}', "
-            f"pas '{slug}'.",
-        )
-    return response["user_id"]
+        return f"Cette clé est rattachée au projet '{response.get('project_slug')}', pas '{slug}'."
+    return None
 
+
+async def _can_access(plugin, user_id: str, ctx: Any) -> bool:
+    """Plugin publié, et s'il est privé : propriétaire ou membre de l'équipe
+    propriétaire (IPC xauth.tenant_access, pas un import d'un autre plugin)."""
+    if plugin is None or not plugin.is_published:
+        return False
+    if plugin.visibility != "private" or user_id == plugin.developer_id:
+        return True
+    if not plugin.tenant_id:
+        return False
+    access = await ctx(
+        "auth",
+        "xauth.tenant_access",
+        {"user_id": user_id, "tenant_id": plugin.tenant_id, "permissions": []},
+    )
+    return access.get("status") == "ok" and bool(access.get("has_access", False))
 
 def _decrypt_secret(ciphertext_hex: str, master_key: bytes, user_id: str) -> str:
     """Déchiffre un signing secret stocké par xdevkeys (XOR+PBKDF2)."""
@@ -163,6 +187,86 @@ def _sign_zip(data: bytes, secret: str) -> str:
     return hmac.new(secret.encode(), data, hashlib.sha256).hexdigest()
 
 
+# ─── Mises à jour (agent VPS / xcli plugin update) ──────────────────────────
+
+_MAX_CHANGELOG = 20
+_MAX_BATCH = 100
+
+
+class InstalledPlugin(BaseModel):
+    slug: str = Field(..., min_length=1, max_length=128)
+    version: str | None = Field(None, max_length=64)
+
+
+class UpdateCheckRequest(BaseModel):
+    plugins: list[InstalledPlugin] = Field(..., max_length=_MAX_BATCH)
+
+
+def _version_out(v) -> dict:
+    return {
+        "version": v.version,
+        "is_stable": bool(v.is_stable),
+        "changelog": v.changelog,
+        "merkle_root": v.merkle_root,
+        "published_at": v.created_at.isoformat() if v.created_at else None,
+    }
+
+
+def _update_info(plugin, current: str | None) -> dict:
+    """État de mise à jour d'un plugin pour la version installée `current`.
+
+    - update_available : une version installable différente et plus récente
+      existe — ou la version installée n'est plus installable (retirée /
+      repassée en revue) et une autre l'est.
+    - must_update : la version installée a été retirée (yank) ou n'est plus
+      approuvée ; l'agent doit migrer, éventuellement en arrière (downgrade).
+    """
+    latest = latest_installable(plugin.versions)
+    installed = find_version(plugin.versions, current)
+
+    if current is None:
+        current_status = None
+    elif installed is None:
+        current_status = "unknown"
+    elif installed.is_yanked or installed.publish_status == "yanked":
+        current_status = "yanked"
+    elif _is_installable(installed):
+        current_status = "installable"
+    else:
+        current_status = "withdrawn"
+
+    is_latest = (
+        latest is not None and current is not None
+        and version_key(latest.version) == version_key(current)
+    )
+    must_update = current_status in ("yanked", "withdrawn") and latest is not None and not is_latest
+    newer_than_current = latest is not None and (
+        current is None or version_key(latest.version) > version_key(current)
+    )
+    update_available = latest is not None and not is_latest and (newer_than_current or must_update)
+
+    return {
+        "slug": plugin.slug,
+        "name": plugin.name,
+        "current": current,
+        "current_status": current_status,
+        "yanked_reason": installed.yanked_reason if current_status == "yanked" else None,
+        "latest_version": latest.version if latest else None,
+        "latest_merkle_root": latest.merkle_root if latest else None,
+        "update_available": update_available,
+        "must_update": must_update,
+        "downgrade": update_available and not newer_than_current,
+        "newer_versions": [
+            _version_out(v)
+            for v in newer_installable(plugin.versions, current)[:_MAX_CHANGELOG]
+        ],
+        "install_path": (
+            f"/app/marketplace/plugins/{plugin.slug}/install?version={latest.version}"
+            if update_available else None
+        ),
+    }
+
+
 def install_router(db: Any, master_key: bytes, ctx: Any) -> APIRouter:
     router = APIRouter(prefix="/plugins", tags=["install"])
 
@@ -185,47 +289,24 @@ def install_router(db: Any, master_key: bytes, ctx: Any) -> APIRouter:
         # 1. Authentifier la clé API — et vérifier qu'elle est bien rattachée à CE plugin
         user_id = await _resolve_api_key_for_plugin(x_api_key, slug, ctx)
 
-        # 2. Récupérer le plugin
+        # 2. Récupérer le plugin — un plugin privé n'est installable que par son
+        # propriétaire ou un membre de l'équipe propriétaire.
         async with db.session() as session:
             plugin = await PluginService(session).get_by_slug(slug)
-        if plugin is None or not plugin.is_published:
+        if not await _can_access(plugin, user_id, ctx):
             raise HTTPException(status_code=404, detail=f"Plugin '{slug}' introuvable ou non publié")
 
-        # 2bis. Un plugin privé n'est installable que par son propriétaire ou un membre
-        # de l'équipe propriétaire (la clé API identifie déjà l'appelant) — via IPC
-        # xauth.tenant_access, pas un import direct d'un autre plugin.
-        if plugin.visibility == "private":
-            allowed = user_id == plugin.developer_id
-            if not allowed and plugin.tenant_id:
-                access = await ctx(
-                    "auth",
-                    "xauth.tenant_access",
-                    {"user_id": user_id, "tenant_id": plugin.tenant_id, "permissions": []},
-                )
-                allowed = access.get("status") == "ok" and access.get("has_access", False)
-            if not allowed:
-                raise HTTPException(status_code=404, detail=f"Plugin '{slug}' introuvable ou non publié")
-
         # 3. Résoudre la version
-        target_version: str | None = None
+        # Même règle que latest_version (fiche plugin) et /updates.
         if version == "latest":
-            installable = [v for v in plugin.versions if _is_installable(v)]
-            stable = [v for v in installable if v.is_stable]
-            if stable:
-                target_version = stable[0].version
-            elif installable:
-                target_version = installable[0].version
-            else:
+            target_obj = latest_installable(plugin.versions)
+            if target_obj is None:
                 raise HTTPException(status_code=404, detail="Aucune version disponible")
         else:
-            match = [v for v in plugin.versions if v.version == version and _is_installable(v)]
-            if not match:
+            target_obj = find_version(plugin.versions, version)
+            if target_obj is None or not _is_installable(target_obj):
                 raise HTTPException(status_code=404, detail=f"Version '{version}' introuvable ou retirée")
-            target_version = version
-
-        target_obj = next(
-            v for v in plugin.versions if v.version == target_version and _is_installable(v)
-        )
+        target_version = target_obj.version
 
         # 4. Extraire le repo GitHub depuis plugin.repository
         if not plugin.repository:
@@ -308,5 +389,60 @@ def install_router(db: Any, master_key: bytes, ctx: Any) -> APIRouter:
                 "Content-Disposition": f'attachment; filename="{slug}-{target_version}.zip"',
             },
         )
+
+    @router.get("/{slug}/updates")
+    async def check_plugin_update(
+        slug: str,
+        current: str | None = Query(None, max_length=64, description="Version installée sur le VPS"),
+        x_api_key: str = Header(..., alias="X-API-Key", description="Clé API xcore (xdk_...)"),
+    ) -> dict:
+        """Endpoint agent/CLI — y a-t-il une mise à jour pour ce plugin ?
+
+        Même authentification et mêmes règles de visibilité que /install, et
+        même définition de « dernière version ». Contrairement à
+        GET /plugins/{slug}, n'incrémente aucun compteur : l'agent peut
+        interroger périodiquement sans fausser les statistiques. Le
+        téléchargement passe toujours par /install (signé, merkle vérifié).
+        """
+        user_id = await _resolve_api_key_for_plugin(x_api_key, slug, ctx)
+        async with db.session() as session:
+            plugin = await PluginService(session).get_by_slug(slug)
+            if not await _can_access(plugin, user_id, ctx):
+                raise HTTPException(status_code=404, detail=f"Plugin '{slug}' introuvable ou non publié")
+            return _update_info(plugin, current)
+
+    @router.post("/updates")
+    async def check_plugin_updates(
+        body: UpdateCheckRequest,
+        x_api_key: str = Header(..., alias="X-API-Key", description="Clé API xcore (xdk_...)"),
+    ) -> dict:
+        """Vérification groupée pour tous les plugins installés sur un VPS.
+
+        Corps : {"plugins": [{"slug": "...", "version": "1.2.0"}, ...]}
+        (100 au plus). Une entrée inaccessible n'échoue pas tout l'appel :
+        elle porte `error` ("forbidden" pour une clé de projet d'un autre
+        plugin, "not_found" sinon — un plugin privé n'est pas révélé).
+        """
+        response = await _authenticate_key(x_api_key, ctx)
+        user_id = response["user_id"]
+        results: list[dict] = []
+        async with db.session() as session:
+            svc = PluginService(session)
+            for item in body.plugins:
+                scope_error = _key_scope_error(response, item.slug)
+                if scope_error is not None:
+                    results.append({"slug": item.slug, "current": item.version,
+                                    "error": "forbidden", "detail": scope_error})
+                    continue
+                plugin = await svc.get_by_slug(item.slug)
+                if not await _can_access(plugin, user_id, ctx):
+                    results.append({"slug": item.slug, "current": item.version,
+                                    "error": "not_found"})
+                    continue
+                results.append(_update_info(plugin, item.version))
+        return {
+            "plugins": results,
+            "updates_available": sum(1 for r in results if r.get("update_available")),
+        }
 
     return router

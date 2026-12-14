@@ -119,7 +119,11 @@ def plugins_router(db: Any, ctx: Any) -> APIRouter:
         viewer: Optional[AuthPayload] = Depends(_optional_user),
     ) -> Any:
         """Détails d'un plugin — public si visibility="public", sinon réservé au propriétaire
-        ou aux membres de l'équipe propriétaire. Incrémente le compteur de téléchargements."""
+        ou aux membres de l'équipe propriétaire.
+
+        N'incrémente plus download_count : consulter une fiche (ou la sonder
+        via `xcli plugin update check`) n'est pas un téléchargement — le
+        compteur est tenu par /plugins/{slug}/install."""
         viewer_id = viewer["sub"] if viewer else None
         viewer_tenant_ids = _viewer_tenant_ids(viewer)
         async with db.session() as session:
@@ -129,8 +133,6 @@ def plugins_router(db: Any, ctx: Any) -> APIRouter:
                 raise HTTPException(status_code=404, detail="Plugin introuvable")
             if not await svc.can_view(plugin, viewer_id, viewer_tenant_ids):
                 raise HTTPException(status_code=404, detail="Plugin introuvable")
-
-            plugin.download_count = (plugin.download_count or 0) + 1
 
             response = await ctx(
                 "auth", "xauth.get_user", {"user_id": plugin.developer_id}
