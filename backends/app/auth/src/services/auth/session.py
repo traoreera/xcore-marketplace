@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from xcore.sdk import get_logger
 
 from ...models.session import Session
+from ...models.user import User
 from ...repositories.session import SessionRepository
 from ..audit import AuditService
 from ..events import XAuthEvents
@@ -48,6 +49,14 @@ class SessionService:
             await self._session.flush()
             logger.warning("Refresh token expired for user %s", session.user_id)
             raise ValueError("Refresh token expired")
+
+        # Un compte désactivé (banni) ne doit plus obtenir de nouveaux jetons.
+        owner = await self._session.get(User, session.user_id)
+        if owner is None or not owner.is_active:
+            session.is_revoked = True
+            await self._session.flush()
+            logger.warning("Refresh refused for inactive user %s", session.user_id)
+            raise ValueError("Invalid or expired refresh token")
 
         session.is_revoked = True
         await self._session.flush()

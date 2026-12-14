@@ -91,7 +91,9 @@ class XAuthBackend:
         async with self._db.session() as session:
             user_repo = UserRepository(session)
             user = await user_repo.get(user_id)
-            if user is None:
+            # Compte supprimé ou désactivé (banni) : le jeton n'est plus valable,
+            # même s'il n'a pas encore expiré.
+            if user is None or not user.is_active:
                 return None
 
         return AuthPayload(

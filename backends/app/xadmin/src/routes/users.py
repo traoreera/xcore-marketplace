@@ -156,6 +156,15 @@ def users_router(db: Any) -> APIRouter:
                 sql_text("UPDATE xauth_users SET is_active = :val WHERE id = :uid"),
                 {"val": False, "uid": user_id},
             )
+            # Comme le ban du plugin auth : révoquer les sessions pour que les
+            # refresh tokens existants ne servent plus.
+            await session.execute(
+                sql_text(
+                    "UPDATE xauth_sessions SET is_revoked = :rev "
+                    "WHERE user_id = :uid AND is_revoked = :not_rev"
+                ),
+                {"rev": True, "not_rev": False, "uid": user_id},
+            )
             await session.commit()
 
     @router.patch("/{user_id}/unban", status_code=status.HTTP_204_NO_CONTENT)
