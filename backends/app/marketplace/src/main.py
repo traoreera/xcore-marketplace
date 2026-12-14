@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Request, WebSocket
+from fastapi import APIRouter, WebSocket
 from xcore.sdk import AutoDispatchMixin, TrustedBase
 from xcore.services.database.migrations import MigrationRunner
 
@@ -135,8 +135,8 @@ class Plugin(IPCCommands, AutoDispatchMixin, TrustedBase):
         if ws_manager:
 
             @self.app.websocket("/ws/{channel}")
-            async def ws_endpoint(ws: WebSocket, channel: str, request: Request):
-                await ws_manager.ws_endpoint(ws=ws, request=request, channel=channel)
+            async def ws_endpoint(ws: WebSocket, channel: str):
+                await ws_manager.ws_endpoint(ws=ws, channel=channel)
 
             logger.info(
                 "[marketplace] WebSocket actif — canaux : %s",

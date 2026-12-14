@@ -4,7 +4,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from fastapi import Request, WebSocket, WebSocketDisconnect
+from fastapi import WebSocket, WebSocketDisconnect
+from starlette.requests import HTTPConnection
 from xcore.kernel.api.auth import AuthPayload, get_auth_backend
 from xcore.services.base import BaseService, ServiceStatus
 
@@ -41,8 +42,28 @@ class WsManager(BaseService):
         self.ws = None
         self._status = ServiceStatus.STOPPED
 
-    async def ws_endpoint(self, ws: WebSocket, request: Request, channel: str):
-        response: AuthPayload = await self._resolve_auth(request)
+    # Canaux réservés aux administrateurs de la plateforme.
+    ADMIN_CHANNELS = frozenset({"admin"})
+
+    async def ws_endpoint(
+        self, ws: WebSocket, channel: str, request: HTTPConnection | None = None
+    ):
+        # Le WebSocket porte lui-même en-têtes, cookies et query string : c'est
+        # lui qu'on authentifie (FastAPI n'injecte pas de Request sur une route WS).
+        response: AuthPayload | None = await self._resolve_auth(request or ws)
+
+        # Authentification obligatoire : avant, un client anonyme pouvait
+        # s'abonner à n'importe quel canal, y compris "admin".
+        if not response or not response.get("sub"):
+            await ws.accept()
+            await ws.close(code=4401)
+            return
+        if channel in self.ADMIN_CHANNELS and "admin:*" not in (
+            response.get("permissions") or []
+        ):
+            await ws.accept()
+            await ws.close(code=4403)
+            return
 
         # Sécurité
         if not self.configuration or channel not in self.configuration.channel:
@@ -84,7 +105,7 @@ class WsManager(BaseService):
             await self.ws.disconnect(channel=channel, client_id=client_id)
             self.client_ids.pop(client_id, None)
 
-    async def _resolve_auth(self, request: Request) -> AuthPayload | None:
+    async def _resolve_auth(self, request: HTTPConnection) -> AuthPayload | None:
         backend = get_auth_backend()
         if backend is None:
             return None

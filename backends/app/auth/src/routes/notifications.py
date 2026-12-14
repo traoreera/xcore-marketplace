@@ -47,6 +47,21 @@ class CreateNotificationBody(BaseModel):
     user_id: Optional[str] = None  # si absent → utilisateur courant
 
 
+
+def _is_safe_link(link: str) -> bool:
+    """Chemin interne (/...) ou URL http(s) uniquement — bloque javascript:,
+    data:, etc. quelle que soit la casse ou les espaces ajoutés."""
+    from urllib.parse import urlsplit
+
+    cleaned = link.strip()
+    if cleaned.startswith("/") and not cleaned.startswith("//"):
+        return True
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError:
+        return False
+    return parts.scheme.lower() in ("http", "https") and bool(parts.netloc)
+
 def notifications_router(db: Any) -> APIRouter:
     router = APIRouter(prefix="/notifications", tags=["notifications"])
 
@@ -66,9 +81,18 @@ def notifications_router(db: Any) -> APIRouter:
         body: CreateNotificationBody,
         user: AuthPayload = Depends(get_current_user),
     ) -> Any:
-        if body.link and body.link.startswith("javascript:"):
+        if body.link and not _is_safe_link(body.link):
             raise HTTPException(status_code=400, detail="Invalid link")
         target_user_id = body.user_id or user["sub"]
+        # Seul un admin plateforme peut notifier un autre utilisateur : sinon
+        # n'importe qui pouvait envoyer de fausses notifications (phishing).
+        if target_user_id != user["sub"] and "admin:*" not in (
+            user.get("permissions") or []
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Vous ne pouvez créer une notification que pour vous-même",
+            )
         tenant_id = (user.get("user") or {}).get("tenant_id")
         async with db.session() as session:
             repo = NotificationRepository(session)
