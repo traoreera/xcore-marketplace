@@ -128,3 +128,106 @@ async def test_install_route_returns_409_on_mismatch(tmp_path):
     with pytest.raises(HTTPException) as exc:
         await _verified_merkle(_zip({"plugin.yaml": PLUGIN_YAML}), validated, "demo@1.0.0")
     assert exc.value.status_code == 409
+
+
+# ── Empreinte stricte tree1 (même spécification que xcore hash_tree) ─────────
+
+from sandbox.integrity import TREE_PREFIX, tree_root  # noqa: E402
+
+# Vecteur de référence partagé avec traoreera/xcore
+# (tests/unit/security/test_hash_tree.py) : les deux implémentations doivent
+# produire exactement cette valeur.
+REFERENCE_FILES = {
+    "plugin.yaml": b"name: demo\nversion: 1.0.0\n",
+    "src/main.py": b"class Plugin:\n    pass\n",
+    "src/__pycache__/main.cpython-312.pyc": b"\x00\x01bytecode",
+    ".env": b"API_URL=https://example.test\n",
+    "README.md": b"# demo\n",
+}
+REFERENCE_DIGEST = "tree1-sha256:205b7c3af8b8c0ceabc2d55d4e9cec350560513802acdcae443c1536fef4a1d1"
+
+
+def _tree(root, files):
+    for rel, data in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+    return root
+
+
+def test_tree_reference_vector(tmp_path):
+    assert tree_root(_tree(tmp_path, REFERENCE_FILES)) == REFERENCE_DIGEST
+
+
+def test_new_versions_get_strict_fingerprint(tmp_path):
+    validated = _pipeline_merkle(_zip(FILES), tmp_path)
+    assert validated.startswith(TREE_PREFIX)
+
+
+@pytest.mark.parametrize("extra", [
+    # Ce que l'ancienne empreinte (hash_dir) ne voyait pas :
+    {"src/__pycache__/main.cpython-312.pyc": "evil bytecode"},   # bytecode
+    {"src/helper.pyc": "sourceless bytecode"},
+    {".pth": "import os"},                                         # fichier caché
+    {"temp/payload.py": "import os"},
+    {"NOTES.md": "x"},
+])
+def test_strict_fingerprint_catches_what_hash_dir_missed(tmp_path, extra):
+    validated = _pipeline_merkle(_zip(FILES), tmp_path)
+    with pytest.raises(IntegrityError):
+        check_merkle_root(_zip(dict(FILES, **extra), prefix="o-r-sha/"), validated)
+
+
+def test_moved_file_is_refused(tmp_path):
+    files = dict(FILES, **{"src/util/helpers.py": "x = 1\n"})
+    validated = _pipeline_merkle(_zip(files), tmp_path)
+    moved = dict(FILES, **{"src/lib/helpers.py": "x = 1\n"})
+    with pytest.raises(IntegrityError):
+        check_merkle_root(_zip(moved), validated)
+
+
+def test_legacy_fingerprint_still_verifiable(tmp_path):
+    # Versions publiées avant tree1 : empreinte hash_dir sans préfixe.
+    zp = tmp_path / "old.zip"
+    zp.write_bytes(_zip(FILES))
+    src = extract_plugin(zp)
+    try:
+        legacy = _merkle_root(src)
+    finally:
+        cleanup(src)
+    assert not legacy.startswith(TREE_PREFIX)
+    assert check_merkle_root(_zip(FILES, prefix="o-r-sha/"), legacy) == legacy
+    with pytest.raises(IntegrityError):
+        check_merkle_root(_zip(dict(FILES, **{"src/main.py": "evil"})), legacy)
+
+
+# ── Bytecode refusé à l'entrée du pipeline ──────────────────────────────────
+
+
+@pytest.mark.parametrize("files,flagged", [
+    ({"src/main.py": "x"}, False),
+    ({"src/main.py": "x", "src/__pycache__/main.cpython-312.pyc": "b"}, True),
+    ({"src/helper.pyc": "b"}, True),
+    ({"lib/x.pyo": "b"}, True),
+])
+def test_bytecode_finding(tmp_path, files, flagged):
+    from pipelines.common import bytecode_finding
+    from pipelines.models import Severity
+
+    finding = bytecode_finding(_tree(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert (finding is not None) is flagged
+    if flagged:
+        assert finding.severity == Severity.HIGH
+
+
+async def test_intake_gate_scores_bytecode(tmp_path):
+    from pipelines.steps.intake import gate_1
+
+    _tree(tmp_path, {
+        "plugin.yaml": PLUGIN_YAML.encode(),
+        "requirements.txt": b"",
+        "src/main.py": b"x",
+        "src/__pycache__/main.cpython-312.pyc": b"b",
+    })
+    result = await gate_1(tmp_path, set())
+    assert any("Bytecode" in f.message for f in result.findings)

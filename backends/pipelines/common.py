@@ -387,3 +387,40 @@ class Tracer:
         return DummySpan()
 
 tracer = Tracer("hub.marketplace.gates")
+
+
+_BYTECODE_SUFFIXES = (".pyc", ".pyo")
+
+
+def bytecode_finding(source_dir: Path):
+    """Finding HIGH si l'archive contient du bytecode Python.
+
+    Un `.pyc` sans source est importé par Python, et un `__pycache__` en mode
+    « unchecked-hash » (PEP 552) est exécuté sans être comparé au `.py` : ce
+    code échappe à l'analyse statique (gates 2 et 4), qui ne lit que les
+    sources. Le bytecode est aussi couvert par l'empreinte vérifiée à
+    l'installation : un `__pycache__` absent du dépôt GitHub ferait refuser
+    toute installation. None s'il n'y en a pas.
+    """
+    from .models import Finding, Severity
+
+    found = sorted(
+        p.relative_to(source_dir).as_posix()
+        for p in source_dir.rglob("*")
+        if (p.is_file() and p.suffix in _BYTECODE_SUFFIXES)
+        or (p.is_dir() and p.name == "__pycache__")
+    )
+    if not found:
+        return None
+    shown = ", ".join(found[:5]) + (f" (+{len(found) - 5})" if len(found) > 5 else "")
+    return Finding(
+        f"Bytecode Python présent dans l'archive : {shown}",
+        Severity.HIGH,
+        file=found[0],
+        remediation=(
+            "Retirez les dossiers __pycache__ et les fichiers .pyc/.pyo (ajoutez-les "
+            "à .gitignore) : seul le code source est analysé, et l'archive doit "
+            "correspondre exactement au dépôt GitHub au tag de la version."
+        ),
+    )
+

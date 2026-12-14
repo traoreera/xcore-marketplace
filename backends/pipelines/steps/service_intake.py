@@ -7,6 +7,7 @@ import logging
 import time
 from pathlib import Path
 
+from ..common import bytecode_finding
 from ..models import (
     SCORE_AUTO_REJECT,
     SCORE_MAP,
@@ -160,6 +161,11 @@ async def gate_1_service(source_dir: Path) -> GateResult:
                     )
                 )
                 score += SCORE_MAP[Severity.MEDIUM]
+
+    bytecode = bytecode_finding(source_dir)
+    if bytecode is not None:
+        findings.append(bytecode)
+        score += SCORE_MAP[bytecode.severity]
 
     status = (
         GateStatus.PASSED
