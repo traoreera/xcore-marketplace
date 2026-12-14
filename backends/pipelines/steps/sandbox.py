@@ -142,7 +142,9 @@ async def _gate5_legacy(
         )
         score += SCORE_MAP[Severity.HIGH]
 
-    return min(score, SCORE_AUTO_REJECT - 1), findings
+    # Plus de plafond à 79 : en mode legacy, un plugin qui cumule les
+    # anomalies doit pouvoir être rejeté comme dans les autres modes.
+    return score, findings
 
 
 async def _gate5_trusted(
@@ -402,6 +404,22 @@ async def gate_5(
         )
     elif mode == "trusted":
         score, findings = await _gate5_trusted(manifest, source_dir, timeout, findings)
+        # Le mode est choisi par le développeur : "trusted" signifie que le
+        # plugin tournera SANS sandbox chez ceux qui l'installent. Ce choix ne
+        # peut pas réduire le contrôle : il impose une revue manuelle.
+        findings.append(
+            Finding(
+                "Mode `trusted` demandé : le plugin s'exécutera sans sandbox chez "
+                "l'utilisateur — revue manuelle obligatoire",
+                Severity.MEDIUM,
+                file="plugin.yaml",
+                remediation=(
+                    "Utilisez `execution_mode: sandboxed` sauf si le plugin a "
+                    "réellement besoin d'un accès complet à l'hôte."
+                ),
+            )
+        )
+        score += SCORE_MAP[Severity.MEDIUM]
     elif mode == "legacy":
         score, findings = await _gate5_legacy(manifest, source_dir, timeout, findings)
     else:
