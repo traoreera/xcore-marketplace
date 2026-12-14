@@ -11,6 +11,7 @@ import {
 import { admin as adminApi } from '../api'
 import { useToast } from '../components/Toast'
 import { PageLoading } from '../components/Skeleton'
+import PipelineReport from '../components/PipelineReport'
 
 type AdminTab = 'stats' | 'users' | 'plugins' | 'submissions' | 'categories' | 'system' | 'deployments' | 'services'
 
@@ -25,6 +26,27 @@ const STATUS_COLOR: Record<string, string> = {
 const STATUS_LABEL: Record<string, string> = {
   approved: 'Approuvé', rejected: 'Rejeté', manual_review: 'En révision',
   pending: 'En attente', processing: 'En cours', failed: 'Échoué',
+}
+
+const SOURCE_LABEL: Record<string, string> = {
+  github: 'GitHub', ci: 'CI GitHub', upload: 'Upload direct',
+}
+
+/** Motif obligatoire pour un rejet : il est montré au développeur. */
+function askReason(what: string): string | null {
+  const reason = window.prompt(`Motif du rejet de ${what} (visible par le développeur) :`)
+  if (reason === null) return null
+  if (!reason.trim()) { alert('Un motif est requis.'); return null }
+  return reason.trim()
+}
+
+/** Retrait (yank) d'une version : elle n'est plus installable ni proposée en mise à jour. */
+function askYank(name: string): { version: string; reason: string } | null {
+  const version = window.prompt(`Version de "${name}" à retirer (ex. 1.2.0) :`)?.trim().replace(/^v/i, '')
+  if (!version) return null
+  const reason = window.prompt(`Motif du retrait de ${name} v${version} (affiché aux VPS qui l'ont installée) :`)
+  if (!reason?.trim()) return null
+  return { version, reason: reason.trim() }
 }
 
 function slugify(s: string) {
@@ -113,6 +135,19 @@ export default function AdminPage() {
     onError: (e: Error) => toast(e.message, 'error'),
   })
 
+  const yankPluginMutation = useMutation({
+    mutationFn: ({ slug, version, reason }: { slug: string; version: string; reason: string }) =>
+      adminApi.yankVersion(slug, version, reason),
+    onSuccess: (_, vars) => {
+      toast(`Version ${vars.version} retirée.`, 'info')
+      queryClient.invalidateQueries({ queryKey: ['admin-plugins'] })
+    },
+    onError: (e: Error) => toast(e.message, 'error'),
+  })
+
+  const [openReport, setOpenReport] = useState<string | null>(null)
+  const toggleReport = (id: string) => setOpenReport(r => (r === id ? null : id))
+
   // ── Submissions ────────────────────────────────────────────────────────────
   const [subsFilter, setSubsFilter] = useState<string>('all')
   const { data: subsData, isLoading: subsLoading } = useQuery({
@@ -126,12 +161,14 @@ export default function AdminPage() {
   const adminSubs: any[] = (subsData as any)?.items ?? []
 
   const updateSubStatusMutation = useMutation({
-    mutationFn: ({ id, status }: { id: string; status: 'approved' | 'rejected' | 'manual_review' }) =>
-      adminApi.updateSubmissionStatus(id, status),
+    mutationFn: ({ id, status, reason }: { id: string; status: 'approved' | 'rejected' | 'manual_review'; reason?: string }) =>
+      adminApi.updateSubmissionStatus(id, status, reason),
     onSuccess: (_, vars) => {
       toast(`Soumission marquée : ${STATUS_LABEL[vars.status]}.`, 'success')
       queryClient.invalidateQueries({ queryKey: ['admin-submissions'] })
       queryClient.invalidateQueries({ queryKey: ['admin-stats'] })
+      queryClient.invalidateQueries({ queryKey: ['admin-plugins'] })
+      queryClient.invalidateQueries({ queryKey: ['submission-report', vars.id] })
     },
     onError: (e: Error) => toast(e.message, 'error'),
   })
@@ -211,20 +248,34 @@ export default function AdminPage() {
   })
   const adminServiceSubs: any[] = Array.isArray(serviceSubsData) ? serviceSubsData : []
 
+  const yankServiceMutation = useMutation({
+    mutationFn: ({ id, version, reason }: { id: string; version: string; reason: string }) =>
+      adminApi.yankServiceVersion(id, version, reason),
+    onSuccess: (_, vars) => {
+      toast(`Version ${vars.version} retirée.`, 'info')
+      queryClient.invalidateQueries({ queryKey: ['admin-services'] })
+    },
+    onError: (e: Error) => toast(e.message, 'error'),
+  })
+
   const approveServiceSubMutation = useMutation({
     mutationFn: (id: string) => adminApi.approveServiceSubmission(id),
-    onSuccess: () => {
-      toast('Soumission approuvée.', 'success')
+    onSuccess: (_, id) => {
+      toast('Soumission approuvée : la version est installable.', 'success')
       queryClient.invalidateQueries({ queryKey: ['admin-service-submissions'] })
+      queryClient.invalidateQueries({ queryKey: ['admin-services'] })
+      queryClient.invalidateQueries({ queryKey: ['submission-report', id] })
     },
     onError: (e: Error) => toast(e.message, 'error'),
   })
 
   const rejectServiceSubMutation = useMutation({
-    mutationFn: (id: string) => adminApi.rejectServiceSubmission(id),
-    onSuccess: () => {
+    mutationFn: ({ id, reason }: { id: string; reason: string }) => adminApi.rejectServiceSubmission(id, reason),
+    onSuccess: (_, vars) => {
       toast('Soumission rejetée.', 'info')
       queryClient.invalidateQueries({ queryKey: ['admin-service-submissions'] })
+      queryClient.invalidateQueries({ queryKey: ['admin-services'] })
+      queryClient.invalidateQueries({ queryKey: ['submission-report', vars.id] })
     },
     onError: (e: Error) => toast(e.message, 'error'),
   })
@@ -459,11 +510,25 @@ export default function AdminPage() {
                               className="btn btn-ghost btn-sm"
                               style={{ fontSize: 11, padding: '3px 8px', color: p.is_published ? 'var(--text2)' : 'var(--acc)' }}
                               disabled={togglePublishMutation.isPending}
-                              title={p.is_published ? 'Dépublier' : 'Publier'}
+                              title={p.is_published
+                                ? 'Masquer du catalogue (les versions restent installables par lien direct)'
+                                : 'Afficher au catalogue — nécessite au moins une version approuvée'}
                               onClick={() => togglePublishMutation.mutate({ slug: p.slug, is_published: !p.is_published })}
                             >
                               {p.is_published ? <EyeOff size={12} /> : <Eye size={12} />}
                               {p.is_published ? 'Dépublier' : 'Publier'}
+                            </button>
+                            <button
+                              className="btn btn-ghost btn-sm"
+                              style={{ fontSize: 11, padding: '3px 8px', color: 'var(--amber)' }}
+                              title="Retirer une version (plus installable ni proposée en mise à jour)"
+                              disabled={yankPluginMutation.isPending}
+                              onClick={() => {
+                                const y = askYank(p.name)
+                                if (y) yankPluginMutation.mutate({ slug: p.slug, ...y })
+                              }}
+                            >
+                              <Ban size={12} /> Retirer
                             </button>
                             <button
                               className="btn btn-ghost btn-sm btn-icon"
@@ -518,7 +583,8 @@ export default function AdminPage() {
                   </tr></thead>
                   <tbody>
                     {adminSubs.map((s: any) => (
-                      <tr key={s.id}>
+                      <React.Fragment key={s.id}>
+                      <tr>
                         <td><div className="font-bold text-sm">{s.plugin_name}</div></td>
                         <td><span className="font-mono text-sm">v{s.plugin_version}</span></td>
                         <td><span className="text-xs text-muted">{s.developer_email ?? s.developer_id?.slice(0, 8)}</span></td>
@@ -540,8 +606,8 @@ export default function AdminPage() {
                         </td>
                         <td>
                           <div className="flex items-center gap-1 text-xs text-faint">
-                            {s.source === 'github' ? <GitBranch size={10} /> : <FileText size={10} />}
-                            {s.source}
+                            {s.source === 'upload' ? <FileText size={10} /> : <GitBranch size={10} />}
+                            {SOURCE_LABEL[s.source] ?? s.source}
                           </div>
                         </td>
                         <td>
@@ -550,13 +616,13 @@ export default function AdminPage() {
                           </span>
                         </td>
                         <td>
-                          {/* Affiche les actions pertinentes selon le statut */}
-                          {(s.status === 'manual_review' || s.status === 'pending' || s.status === 'rejected') && (
+                          <div className="flex items-center gap-1" style={{ flexWrap: 'wrap' }}>
+                          {s.status === 'manual_review' && (
                             <button
                               className="btn btn-ghost btn-sm"
                               style={{ color: 'var(--success)', fontSize: 11, padding: '3px 8px' }}
                               disabled={updateSubStatusMutation.isPending}
-                              title="Approuver manuellement"
+                              title="Approuver : la version devient installable"
                               onClick={() => updateSubStatusMutation.mutate({ id: s.id, status: 'approved' })}
                             >
                               <CheckCircle size={12} /> Approuver
@@ -565,33 +631,54 @@ export default function AdminPage() {
                           {(s.status === 'manual_review' || s.status === 'approved') && (
                             <button
                               className="btn btn-ghost btn-sm"
-                              style={{ color: 'var(--danger)', fontSize: 11, padding: '3px 8px', marginTop: 2 }}
+                              style={{ color: 'var(--danger)', fontSize: 11, padding: '3px 8px' }}
                               disabled={updateSubStatusMutation.isPending}
-                              title="Rejeter"
+                              title="Rejeter cette version (les autres versions ne sont pas touchées)"
                               onClick={() => {
-                                if (confirm(`Rejeter la soumission "${s.plugin_name} v${s.plugin_version}" ?`))
-                                  updateSubStatusMutation.mutate({ id: s.id, status: 'rejected' })
+                                const reason = askReason(`${s.plugin_name} v${s.plugin_version}`)
+                                if (reason) updateSubStatusMutation.mutate({ id: s.id, status: 'rejected', reason })
                               }}
                             >
                               <XCircle size={12} /> Rejeter
                             </button>
                           )}
-                          {(s.status === 'approved' || s.status === 'rejected' || s.status === 'pending') && (
+                          {(s.status === 'approved' || s.status === 'rejected') && (
                             <button
                               className="btn btn-ghost btn-sm"
-                              style={{ color: 'var(--amber)', fontSize: 11, padding: '3px 8px', marginTop: 2 }}
+                              style={{ color: 'var(--amber)', fontSize: 11, padding: '3px 8px' }}
                               disabled={updateSubStatusMutation.isPending}
-                              title="Mettre en révision manuelle"
+                              title={s.status === 'approved'
+                                ? 'Remettre en révision : la version n’est plus installable'
+                                : 'Rouvrir un rejet admin (un rejet du pipeline impose une nouvelle soumission)'}
                               onClick={() => updateSubStatusMutation.mutate({ id: s.id, status: 'manual_review' })}
                             >
                               <Clock size={12} /> Révision
                             </button>
                           )}
-                          {s.status === 'processing' && (
-                            <span className="text-xs text-faint">En cours…</span>
+                          {s.status !== 'pending' && s.status !== 'processing' && (
+                            <button
+                              className="btn btn-ghost btn-sm"
+                              style={{ fontSize: 11, padding: '3px 8px' }}
+                              title="Rapport du pipeline"
+                              onClick={() => toggleReport(s.id)}
+                            >
+                              <FileText size={12} /> Rapport
+                            </button>
+                          )}
+                          </div>
+                          {(s.status === 'processing' || s.status === 'pending') && (
+                            <span className="text-xs text-faint">Pipeline en cours…</span>
                           )}
                         </td>
                       </tr>
+                      {openReport === s.id && (
+                        <tr>
+                          <td colSpan={8} style={{ padding: '16px 24px' }}>
+                            <PipelineReport submissionId={s.id} fetchReport={adminApi.submissionReport} />
+                          </td>
+                        </tr>
+                      )}
+                      </React.Fragment>
                     ))}
                   </tbody>
                 </table>
@@ -626,6 +713,19 @@ export default function AdminPage() {
                           <td><span className="font-mono text-sm">{s.avg_rating?.toFixed(1) ?? '—'}</span></td>
                           <td><span className="font-mono text-sm">{s.install_count ?? 0}</span></td>
                           <td>
+                            <div className="flex items-center gap-1">
+                            <button
+                              className="btn btn-ghost btn-sm"
+                              style={{ fontSize: 11, padding: '3px 8px', color: 'var(--amber)' }}
+                              title="Retirer une version (plus installable ni proposée en mise à jour)"
+                              disabled={yankServiceMutation.isPending}
+                              onClick={() => {
+                                const y = askYank(s.name)
+                                if (y) yankServiceMutation.mutate({ id: s.id, ...y })
+                              }}
+                            >
+                              <Ban size={12} /> Retirer
+                            </button>
                             <button
                               className="btn btn-ghost btn-sm btn-icon"
                               style={{ color: 'var(--danger)' }}
@@ -637,6 +737,7 @@ export default function AdminPage() {
                             >
                               <Trash2 size={13} />
                             </button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -669,7 +770,8 @@ export default function AdminPage() {
                     <thead><tr><th>Service</th><th>Version</th><th>Statut</th><th>Score</th><th>Actions</th></tr></thead>
                     <tbody>
                       {adminServiceSubs.map((s: any) => (
-                        <tr key={s.id}>
+                        <React.Fragment key={s.id}>
+                        <tr>
                           <td className="font-bold text-sm">{s.service_name}</td>
                           <td><span className="font-mono text-sm">v{s.service_version}</span></td>
                           <td>
@@ -683,22 +785,44 @@ export default function AdminPage() {
                           </td>
                           <td>{s.anomaly_score != null ? <span className="font-mono text-sm">{s.anomaly_score}</span> : <span className="text-faint">—</span>}</td>
                           <td>
-                            {(s.status === 'manual_review' || s.status === 'pending') && (
-                              <div className="flex items-center gap-1">
+                            <div className="flex items-center gap-1" style={{ flexWrap: 'wrap' }}>
+                              {(s.status === 'manual_review' || s.status === 'rejected') && (
                                 <button className="btn btn-ghost btn-sm" style={{ color: 'var(--success)', fontSize: 11, padding: '3px 8px' }}
                                   disabled={approveServiceSubMutation.isPending}
+                                  title={s.status === 'rejected'
+                                    ? 'Réapprouver un rejet admin (un rejet du pipeline impose une nouvelle soumission)'
+                                    : 'Approuver : la version devient installable'}
                                   onClick={() => approveServiceSubMutation.mutate(s.id)}>
                                   <CheckCircle size={12} /> Approuver
                                 </button>
+                              )}
+                              {(s.status === 'manual_review' || s.status === 'approved') && (
                                 <button className="btn btn-ghost btn-sm" style={{ color: 'var(--danger)', fontSize: 11, padding: '3px 8px' }}
                                   disabled={rejectServiceSubMutation.isPending}
-                                  onClick={() => rejectServiceSubMutation.mutate(s.id)}>
+                                  onClick={() => {
+                                    const reason = askReason(`${s.service_name} v${s.service_version}`)
+                                    if (reason) rejectServiceSubMutation.mutate({ id: s.id, reason })
+                                  }}>
                                   <XCircle size={12} /> Rejeter
                                 </button>
-                              </div>
-                            )}
+                              )}
+                              {s.status !== 'pending' && s.status !== 'processing' ? (
+                                <button className="btn btn-ghost btn-sm" style={{ fontSize: 11, padding: '3px 8px' }}
+                                  title="Rapport du pipeline" onClick={() => toggleReport(s.id)}>
+                                  <FileText size={12} /> Rapport
+                                </button>
+                              ) : <span className="text-xs text-faint">Pipeline en cours…</span>}
+                            </div>
                           </td>
                         </tr>
+                        {openReport === s.id && (
+                          <tr>
+                            <td colSpan={5} style={{ padding: '16px 24px' }}>
+                              <PipelineReport submissionId={s.id} fetchReport={adminApi.serviceSubmissionReport} />
+                            </td>
+                          </tr>
+                        )}
+                        </React.Fragment>
                       ))}
                     </tbody>
                   </table>
@@ -902,10 +1026,17 @@ export default function AdminPage() {
                     <tbody>
                       {auditLogs.map((log: any) => (
                         <tr key={log.id}>
-                          <td><span className="text-xs text-muted">{log.actor_email ?? log.actor_id?.slice(0, 8) ?? '—'}</span></td>
+                          <td>
+                            <span className="text-xs text-muted font-mono" title={log.user_id ?? ''}>{log.user_id?.slice(0, 8) ?? '—'}</span>
+                            {log.ip_address && <div className="text-xs text-faint font-mono">{log.ip_address}</div>}
+                          </td>
                           <td><span className="font-mono text-xs badge badge-ghost">{log.action}</span></td>
-                          <td><span className="text-xs text-faint font-mono">{log.target_id?.slice(0, 8) ?? '—'}</span></td>
-                          <td><span className="text-xs text-muted">{log.detail ?? '—'}</span></td>
+                          <td><span className="text-xs text-faint font-mono">{log.resource ?? '—'}</span></td>
+                          <td>
+                            <span className="text-xs text-muted font-mono" style={{ wordBreak: 'break-word' }}>
+                              {log.details && Object.keys(log.details).length > 0 ? JSON.stringify(log.details) : '—'}
+                            </span>
+                          </td>
                           <td>
                             <span className="text-xs text-muted">
                               {new Date(log.created_at).toLocaleString('fr', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}

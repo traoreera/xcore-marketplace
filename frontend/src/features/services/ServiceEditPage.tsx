@@ -14,7 +14,8 @@ import { PageLoading } from '../../components/Skeleton'
 import { Panel, Pill, StatusIcon, RelativeTime } from '../../components/ui'
 import PipelineReport from '../../components/PipelineReport'
 import CiWorkflowPanel from '../dashboard/CiWorkflowPanel'
-import { parseGithubRepo } from '../../utils/github'
+import { isGithubRepo, parseGithubRepo } from '../../utils/github'
+import { isInstallable, shortRoot, versionStatus } from '../../utils/versions'
 import type { Service, ServiceSubmission, ServiceSubmissionStatus } from '../../types'
 
 const STATUS_LABEL: Record<ServiceSubmissionStatus, string> = {
@@ -45,6 +46,7 @@ export default function ServiceEditPage() {
   const [desc, setDesc] = useState('')
   const [homepage, setHomepage] = useState('')
   const [repository, setRepository] = useState('')
+  const repoInvalid = repository.trim() !== '' && !isGithubRepo(repository)
   const [visibility, setVisibility] = useState<'public' | 'private'>('public')
   const [formDirty, setFormDirty] = useState(false)
 
@@ -136,7 +138,7 @@ export default function ServiceEditPage() {
             <Pill variant={service.is_published ? 'success' : 'default'}>{service.is_published ? 'Publié' : 'Brouillon'}</Pill>
             <button className="btn btn-ghost btn-sm" onClick={() => navigate(`/services/${service.slug}`)}><ExternalLink size={13} /> Voir la fiche</button>
             {formDirty && (
-              <button className="btn btn-primary btn-sm" disabled={saveMutation.isPending} onClick={() => saveMutation.mutate()}>
+              <button className="btn btn-primary btn-sm" disabled={saveMutation.isPending || repoInvalid} onClick={() => saveMutation.mutate()}>
                 {saveMutation.isPending ? <><Loader2 size={13} className="spin" /> Enregistrement…</> : <><Save size={13} /> Enregistrer</>}
               </button>
             )}
@@ -162,8 +164,9 @@ export default function ServiceEditPage() {
                   <input type="url" className="input" placeholder="https://mon-projet.dev" value={homepage} onChange={e => { setHomepage(e.target.value); setFormDirty(true) }} />
                 </div>
                 <div className="input-wrap">
-                  <label className="input-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}><GitBranch size={12} style={{ color: 'var(--acc)' }} /> Repository</label>
-                  <input type="url" className="input" placeholder="https://github.com/user/repo" value={repository} onChange={e => { setRepository(e.target.value); setFormDirty(true) }} />
+                  <label className="input-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}><GitBranch size={12} style={{ color: 'var(--acc)' }} /> Dépôt GitHub (obligatoire pour publier)</label>
+                  <input type="text" className="input" placeholder="https://github.com/user/repo" value={repository} onChange={e => { setRepository(e.target.value); setFormDirty(true) }} />
+                  {repoInvalid && <p className="text-xs mt-1" style={{ color: 'var(--danger)' }}>Seuls les dépôts GitHub sont acceptés : les installations sont téléchargées depuis ce dépôt.</p>}
                 </div>
               </div>
 
@@ -213,7 +216,7 @@ export default function ServiceEditPage() {
                       setVisibility(service.visibility === 'private' ? 'private' : 'public')
                       setFormDirty(false)
                     }}>Annuler</button>
-                    <button className="btn btn-primary btn-sm" disabled={saveMutation.isPending} onClick={() => saveMutation.mutate()}>
+                    <button className="btn btn-primary btn-sm" disabled={saveMutation.isPending || repoInvalid} onClick={() => saveMutation.mutate()}>
                       {saveMutation.isPending ? <><Loader2 size={13} className="spin" /> Enregistrement…</> : <><Save size={13} /> Enregistrer</>}
                     </button>
                   </div>
@@ -235,30 +238,38 @@ export default function ServiceEditPage() {
             </Panel>
           )}
 
-          <Panel title={`Versions publiées (${versions.length})`}>
+          <Panel title={`Versions (${versions.length})`}>
             {versions.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '32px 0', color: 'var(--text3)', fontSize: 14 }}>Aucune version disponible.</div>
             ) : (
               <div className="list" style={{ border: 'none' }}>
-                {versions.map((v, i) => (
-                  <div key={v.id} className="list-row" style={{ opacity: v.is_yanked ? 0.6 : 1 }}>
-                    <StatusIcon status={v.is_yanked ? 'blocked' : i === 0 ? 'passed' : 'neutral'} size={14} />
+                {versions.map((v) => {
+                  const latest = v.version === service.latest_version
+                  const st = versionStatus(v)
+                  return (
+                  <div key={v.id} className="list-row" style={{ opacity: isInstallable(v) ? 1 : 0.6 }}>
+                    <StatusIcon status={v.is_yanked ? 'blocked' : isInstallable(v) ? 'passed' : v.publish_status} size={14} />
                     <div className="list-row__main">
-                      <div className="list-row__title" style={{ color: i === 0 ? 'var(--acc)' : 'var(--text)' }}>
+                      <div className="list-row__title" style={{ color: latest ? 'var(--acc)' : 'var(--text)' }}>
                         v{v.version}
-                        {i === 0 && !v.is_yanked && <Pill variant="acc">Dernière</Pill>}
-                        {v.is_stable && !v.is_yanked && <Pill variant="success">Stable</Pill>}
-                        {v.is_yanked && <Pill variant="danger">Retirée</Pill>}
-                        {v.publish_status !== 'published' && <Pill>{v.publish_status}</Pill>}
+                        {latest && <Pill variant="acc">Dernière</Pill>}
+                        {v.is_stable && isInstallable(v) && <Pill variant="success">Stable</Pill>}
+                        <Pill variant={st.variant}>{st.label}</Pill>
                       </div>
                       {v.is_yanked && v.yanked_reason && <div className="list-row__meta"><span style={{ color: 'var(--danger)' }}>{v.yanked_reason}</span></div>}
+                      {v.merkle_root && (
+                        <div className="list-row__meta">
+                          <span className="font-mono text-xs text-faint" title={v.merkle_root}>empreinte {shortRoot(v.merkle_root)}</span>
+                        </div>
+                      )}
                     </div>
                     <div className="list-row__side">
                       {v.anomaly_score != null && <ScoreChip score={v.anomaly_score} />}
                       <span style={{ fontSize: 12, color: 'var(--text3)' }}><RelativeTime date={v.created_at} /></span>
                     </div>
                   </div>
-                ))}
+                  )
+                })}
               </div>
             )}
           </Panel>
@@ -349,7 +360,7 @@ export default function ServiceEditPage() {
               {[
                 { ok: !!service.description, label: 'Description renseignée' },
                 { ok: !!service.homepage || !!service.repository, label: 'Site web ou repo renseigné' },
-                { ok: !!service.latest_version, label: 'Au moins une version publiée' },
+                { ok: !!service.latest_version, label: 'Au moins une version installable' },
                 { ok: (service.categories?.length ?? 0) > 0, label: 'Catégorie assignée' },
                 { ok: service.is_published, label: 'Service visible dans le catalogue' },
               ].map((item, i) => (

@@ -11,7 +11,7 @@ export const DOC_SECTIONS: DocSection[] = [
     label: 'Publier un plugin',
     title: 'Publier un plugin',
     content: `
-Un plugin publié sur XCoreHub vient **toujours d'un tag Git existant** — jamais d'un ZIP local uploadé à la main pour la voie GitHub (l'upload direct reste possible mais n'a pas de suivi de version automatique). Voici ce qu'il faut avant de commencer, puis les étapes.
+Un plugin publié sur XCoreHub vient **toujours d'un dépôt GitHub** : les installations sur les VPS sont téléchargées depuis ce dépôt, au tag de la version, puis comparées à l'empreinte validée par le pipeline. L'upload direct d'un ZIP reste possible pour lancer le pipeline, mais la soumission est **rejetée** si \`plugin.yaml\` ne déclare pas de \`repository\` GitHub (et si le plugin n'en a pas déjà un). Voici ce qu'il faut avant de commencer, puis les étapes.
 
 ## Prérequis
 
@@ -28,12 +28,19 @@ author: votre-nom
 description: >
   Une description claire de ce que fait le plugin.
 
-execution_mode: sandboxed   # ou "trusted" pour un plugin signé par l'hôte
+repository: https://github.com/votre-compte/mon-plugin   # obligatoire (ou owner/repo)
+execution_mode: sandboxed   # "trusted" = sans sandbox chez l'utilisateur → revue manuelle obligatoire
 entry_point: src/main.py
 framework_version: ">=2.0.0"
 \`\`\`
 
-Champs optionnels utiles : \`homepage\`, \`repository\` (repris automatiquement depuis le repo GitHub soumis si absent), \`permissions\`, \`resources\` (limites CPU/mémoire/timeout), \`runtime.health_check\`.
+\`repository\` est repris automatiquement depuis le dépôt GitHub soumis s'il est absent. Seul GitHub est accepté (GitLab, Bitbucket… ne sont pas installables).
+
+Champs optionnels utiles : \`homepage\`, \`permissions\`, \`resources\` (limites CPU/mémoire/timeout), \`runtime.health_check\`.
+
+> **Mode \`trusted\`.** Un plugin \`trusted\` s'exécute sans sandbox, avec un accès complet à la machine de celui qui l'installe. Ce choix ajoute un finding modéré et envoie toujours la soumission en **révision manuelle**. Préférez \`sandboxed\` sauf besoin réel.
+
+> **Pas de bytecode.** Une archive contenant des \`.pyc\`/\`.pyo\` ou des dossiers \`__pycache__\` reçoit un finding élevé (révision manuelle) : ce code ne peut pas être relu. Ajoutez-les à votre \`.gitignore\`.
 
 ## Étapes
 
@@ -53,6 +60,8 @@ Le ZIP est téléchargé depuis GitHub au tag exact, puis passe par le **pipelin
 | 20 – 79 | Envoyé en révision manuelle |
 | ≥ 80 | Rejeté automatiquement |
 
+Une version **en révision** n'est pas installable tant qu'un administrateur ne l'a pas approuvée. Un administrateur peut aussi rejeter une version (le motif s'affiche dans le rapport) ou la **retirer** après publication : elle n'est alors plus installable ni proposée en mise à jour. Un rejet du pipeline ne peut pas être rouvert : corrigez et soumettez une nouvelle version.
+
 Le détail gate par gate (avec chaque finding, sa gravité, et la remédiation suggérée) est consultable en dépliant la soumission dans **Mes plugins**, ou depuis la page de gestion du plugin (icône ⚙).
 
 ## Republier une mise à jour
@@ -69,7 +78,7 @@ Un **service** (ou « extension ») est une dépendance qu'un plugin peut décla
 
 ## Prérequis
 
-1. Un dépôt GitHub avec un **\`service.yaml\`** à la racine (au lieu de \`plugin.yaml\`).
+1. Un dépôt GitHub avec un **\`service.yaml\`** à la racine (au lieu de \`plugin.yaml\`). Comme pour un plugin, le dépôt GitHub est **obligatoire** : les installations en sont téléchargées.
 2. Le même compte GitHub lié que pour les plugins — pas besoin de le relier une seconde fois.
 3. Un tag Git correspondant à la \`version\` du manifeste.
 
@@ -329,7 +338,7 @@ xcli plugin install xlicense@1.2.3        # version précise
 xcli plugin versions xlicense             # lister les versions disponibles avant de choisir
 \`\`\`
 
-Le ZIP est téléchargé, sa signature HMAC vérifiée avant toute extraction — en cas d'échec de vérification, **rien n'est extrait**. Le plugin atterrit dans le dossier \`plugins/\` de votre projet (configurable via \`plugins.directory\` dans \`integration.yaml\`).
+Le code est téléchargé depuis le dépôt GitHub au tag de la version, sa signature HMAC vérifiée, puis son **empreinte** recalculée et comparée à celle validée par le pipeline (en-tête \`X-Merkle-Root\`, format \`tree1-sha256:…\` : chemin et contenu de chaque fichier). Si l'une des deux vérifications échoue, **rien n'est extrait**. Le plugin atterrit dans le dossier \`plugins/\` de votre projet (configurable via \`plugins.directory\` dans \`integration.yaml\`).
 
 ### Mettre à jour un plugin déjà installé
 
@@ -337,6 +346,18 @@ Le ZIP est téléchargé, sa signature HMAC vérifiée avant toute extraction �
 xcli plugin update check                  # compare toutes les versions installées au Hub
 xcli plugin update apply xlicense          # met à jour un plugin précis
 xcli plugin update apply --all --dry-run   # aperçu sans rien télécharger
+\`\`\`
+
+Seules les versions **installables** sont proposées (approuvées, non retirées), de la plus haute à la plus basse — un correctif 1.4.1 publié après une 2.0.0 ne fait pas redescendre un VPS en 1.4.1. Si la version installée a été retirée, \`update check\` le signale (avec le motif) et propose la dernière version installable. En cas d'échec, la version précédente est conservée.
+
+Pour un agent ou un script, les mêmes informations sont disponibles en HTTP (clé API requise) :
+
+\`\`\`bash
+# un plugin
+curl -sS "https://marketplace.xcorehub.dev/app/marketplace/plugins/xlicense/updates?current=1.2.0" -H "X-API-Key: xdk_..."
+# tout un VPS en une requête (100 éléments max) — /app/xservices/services/updates pour les services
+curl -sS -X POST "https://marketplace.xcorehub.dev/app/marketplace/plugins/updates" -H "X-API-Key: xdk_..." \\
+  -H "Content-Type: application/json" -d '{"plugins":[{"slug":"xlicense","version":"1.2.0"}]}'
 \`\`\`
 
 ### Vérifier l'intégrité
@@ -348,9 +369,16 @@ xcli plugin info xlicense
 
 ## Installer un service
 
-\`xcli\` n'a pas encore de sous-commande dédiée pour les services (\`xcli plugin install\` est spécifique aux plugins). Deux options en attendant :
+Les services s'installent et se mettent à jour comme les plugins :
 
-**Avec \`xcore-agent\`** (recommandé — gère aussi le redémarrage du service) :
+\`\`\`bash
+xcli service install mon-service           # dernière version installable
+xcli service install mon-service@1.0.0     # version précise
+xcli service update check
+xcli service update apply mon-service
+\`\`\`
+
+Avec \`xcore-agent\` (gère aussi le redémarrage du service) :
 
 \`\`\`bash
 xcore-agent deploy-marketplace mon-service \\\\
@@ -360,13 +388,13 @@ xcore-agent deploy-marketplace mon-service \\\\
   --install-plan ./install.yaml
 \`\`\`
 
-**Directement en HTTP** — le contrat est le même que pour un plugin, juste sous \`/app/xservices\` :
+En HTTP, le contrat est le même que pour un plugin, sous \`/app/xservices\` :
 
 \`\`\`bash
 curl -sS "https://marketplace.xcorehub.dev/app/xservices/services/mon-service/install?version=latest" \\\\
   -H "X-API-Key: xdk_..." \\\\
   -o mon-service.zip
-# réponse : en-têtes X-Signature (hmac_sha256:<hex>) et X-Service (nom@version) à vérifier avant extraction
+# en-têtes à vérifier avant extraction : X-Signature (hmac_sha256:<hex>), X-Merkle-Root (empreinte validée), X-Service (nom@version)
 \`\`\`
 `,
   },

@@ -15,7 +15,7 @@ import type { Plugin, Submission, SubmissionStatus } from '../../types'
 
 function SubmissionRow({ sub }: { sub: Submission }) {
   const [expanded, setExpanded] = useState(false)
-  const canExpand = sub.status === 'approved' || sub.status === 'rejected' || sub.status === 'manual_review'
+  const canExpand = sub.status === 'approved' || sub.status === 'rejected' || sub.status === 'manual_review' || sub.status === 'failed'
 
   return (
     <>
@@ -73,7 +73,7 @@ function MyPluginCard({ p, onUpdate }: { p: Plugin; onUpdate: (slug: string) => 
         <div style={{ flex: 1, minWidth: 0 }}>
           <h4 className="font-bold truncate" style={{ fontSize: 16 }}>{p.name}</h4>
           <div className="flex items-center gap-2 mt-1">
-            <Pill>v{p.latest_version}</Pill>
+            <Pill>{p.latest_version ? `v${p.latest_version}` : 'aucune version installable'}</Pill>
             {p.is_published ? <Pill variant="success">Publié</Pill> : <span className="text-xs text-faint">Draft</span>}
             {p.visibility === 'private' && <Pill icon={<Lock size={9} />}>Privé</Pill>}
           </div>

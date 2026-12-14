@@ -6,15 +6,17 @@ import ReactMarkdown from 'react-markdown'
 import {
   ArrowLeft, Star, Download, Globe, GitBranch, Copy, Check,
   BookOpen, Wrench, Users, History, MessageSquare, Package,
-  ExternalLink, AlertTriangle, Shield, Loader2, Tag,
+  ExternalLink, AlertTriangle, Shield, Tag,
 } from 'lucide-react'
 import { plugins as pluginsApi, docs as docsApi } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import { useToast } from '../../components/Toast'
 import { PageLoading } from '../../components/Skeleton'
+import SecuritySummary from '../../components/SecuritySummary'
+import { formatVersion, isInstallable, publicVersions, shortRoot } from '../../utils/versions'
 import { Tabs, Panel, AboutPanel, Pill, StatusIcon, RelativeTime, Avatar } from '../../components/ui'
 import type { TabItem } from '../../components/ui'
-import type { Rating, PluginDoc, SubmissionReport, PipelineGate } from '../../types'
+import type { Rating, PluginDoc } from '../../types'
 
 // ── Star Rating ────────────────────────────────────────────────────────────────
 function StarRating({ value, onChange, readonly = false }: {
@@ -40,7 +42,7 @@ function StarRating({ value, onChange, readonly = false }: {
 // ── Install block ──────────────────────────────────────────────────────────────
 function CodeBlock({ slug, version }: { slug: string; version?: string }) {
   const [copied, setCopied] = useState(false)
-  const cmd = `xcli install ${slug}${version ? `@${version}` : ''}`
+  const cmd = `xcli plugin install ${slug}${version ? `@${version}` : ''}`
   const copy = async () => {
     await navigator.clipboard.writeText(cmd)
     setCopied(true)
@@ -55,11 +57,11 @@ function CodeBlock({ slug, version }: { slug: string; version?: string }) {
         </span>
       </div>
       <div className="code-block__body">
-        <div className="code-comment"># via xcli (recommandé)</div>
+        <div className="code-comment"># depuis votre projet xcore — code téléchargé depuis GitHub, empreinte vérifiée</div>
         <div><span className="code-cmd">$ </span>{cmd}</div>
         <br />
-        <div className="code-comment"># via pip</div>
-        <div><span className="code-cmd">$ </span>pip install xcore-{slug}</div>
+        <div className="code-comment"># mises à jour</div>
+        <div><span className="code-cmd">$ </span>xcli plugin update check</div>
       </div>
     </div>
   )
@@ -139,30 +141,6 @@ function ContributorSection({ contributor }: { contributor: Record<string, unkno
   )
 }
 
-// ── Pipeline gate row ────────────────────────────────────────────────────────
-function GateRow({ gate }: { gate: PipelineGate }) {
-  const passed = gate.status === 'passed'
-  const findingCount = gate.findings?.length ?? 0
-  return (
-    <div className="list-row" style={{ cursor: 'default' }}>
-      <StatusIcon status={gate.status} />
-      <div className="list-row__main">
-        <div className="list-row__title" style={{ color: 'var(--text)' }}>{gate.gate}</div>
-        {findingCount > 0 && (
-          <div className="list-row__meta">
-            <span>{findingCount} finding{findingCount > 1 ? 's' : ''} détecté{findingCount > 1 ? 's' : ''}</span>
-          </div>
-        )}
-      </div>
-      <div className="list-row__side">
-        {gate.anomaly_score > 0 && (
-          <span className="font-mono text-xs" style={{ color: gate.anomaly_score >= 40 ? 'var(--danger)' : 'var(--warning)' }}>+{gate.anomaly_score}</span>
-        )}
-        <Pill variant={passed ? 'success' : 'warning'}>{passed ? 'OK' : gate.status}</Pill>
-      </div>
-    </div>
-  )
-}
 
 // ── Main page ──────────────────────────────────────────────────────────────────
 type Tab = 'apercu' | 'readme' | 'integration' | 'contributeurs' | 'versions' | 'avis' | 'securite'
@@ -183,18 +161,6 @@ export default function PluginDetailPage() {
     queryKey: ['plugin', slug],
     queryFn: () => pluginsApi.get(slug!),
     enabled: !!slug,
-  })
-
-  // Fetch security report for the latest version
-  const { data: reportData } = useQuery({
-    queryKey: ['plugin-security', slug, plugin?.latest_version],
-    queryFn: async () => {
-      const subs = await pluginsApi.submissions(slug!)
-      const approved = subs.find(s => s.status === 'approved')
-      if (approved) return pluginsApi.report(approved.id)
-      return null
-    },
-    enabled: !!plugin?.latest_version,
   })
 
   const { data: docsData, isLoading: docsLoading } = useQuery({
@@ -247,11 +213,13 @@ export default function PluginDetailPage() {
     )
   }
 
+  // Public : versions installables + retirées ; jamais en révision ni rejetées.
+  const shownVersions = publicVersions(plugin.versions)
+  const latestRoot = plugin.versions?.find(v => v.version === plugin.latest_version)?.merkle_root
   const hasReadme = !!pluginDoc?.readme
   const hasIntegration = !!pluginDoc?.integration
   const hasContributor = !!pluginDoc?.contributor
   const avgRating = plugin.avg_rating ?? plugin.average_score ?? 0
-  const report = reportData as SubmissionReport | null | undefined
 
   const tabs: TabItem<Tab>[] = [
     { id: 'apercu', label: 'Aperçu', icon: <Package size={14} /> },
@@ -259,7 +227,7 @@ export default function PluginDetailPage() {
     { id: 'securite', label: 'Sécurité', icon: <Shield size={14} /> },
     { id: 'integration', label: 'Intégration', icon: <Wrench size={14} />, hidden: !hasIntegration && !docsLoading },
     { id: 'contributeurs', label: 'Contributeurs', icon: <Users size={14} />, hidden: !hasContributor && !docsLoading },
-    { id: 'versions', label: 'Versions', icon: <History size={14} />, count: plugin.versions?.length || undefined },
+    { id: 'versions', label: 'Versions', icon: <History size={14} />, count: shownVersions.length || undefined },
     { id: 'avis', label: 'Avis', icon: <MessageSquare size={14} />, count: (ratingsData as any)?.total ?? ratings.length },
   ]
 
@@ -325,7 +293,7 @@ export default function PluginDetailPage() {
                 {[
                   { label: 'Téléchargements', value: (plugin.download_count ?? 0).toLocaleString('fr'), icon: <Download size={16} /> },
                   { label: 'Note moyenne', value: avgRating > 0 ? `${avgRating.toFixed(1)} / 5` : '—', icon: <Star size={16} /> },
-                  { label: 'Versions', value: plugin.versions?.length ?? 0, icon: <History size={16} /> },
+                  { label: 'Versions', value: shownVersions.filter(isInstallable).length, icon: <History size={16} /> },
                 ].map(({ label, value, icon }) => (
                   <Panel key={label}>
                     <div style={{ textAlign: 'center' }}>
@@ -372,40 +340,31 @@ export default function PluginDetailPage() {
               title={
                 <span className="flex items-center gap-2">
                   <Shield size={16} style={{ color: 'var(--acc)' }} />
-                  Rapport de sécurité Hub — v{plugin.latest_version}
+                  Rapport de sécurité Hub — {formatVersion(plugin.latest_version)}
                 </span>
               }
             >
-              {report ? (
-                <div className="list" style={{ border: 'none' }}>
-                  {report.gates?.map((gate) => <GateRow key={gate.gate} gate={gate} />)}
-                </div>
-              ) : (
-                <div className="empty">
-                  <Loader2 size={24} className="spin mb-4" />
-                  <div className="empty__text">Génération du rapport public en cours…</div>
-                </div>
-              )}
+              <SecuritySummary queryKey="plugin-security" version={plugin.latest_version} fetchSummary={(v) => pluginsApi.security(plugin.slug, v)} />
             </Panel>
           )}
 
           {/* ── Versions ── */}
           {tab === 'versions' && (
-            <Panel title={`Historique des versions (${plugin.versions?.length ?? 0})`}>
-              {(!plugin.versions || plugin.versions.length === 0) ? (
+            <Panel title={`Historique des versions (${shownVersions.length})`}>
+              {shownVersions.length === 0 ? (
                 <div className="text-faint text-sm" style={{ padding: '24px 0' }}>Aucune version disponible.</div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column' }}>
-                  {plugin.versions.map((v, i) => (
+                  {shownVersions.map((v, i) => (
                     <div key={v.id} className="version-row">
                       <div className="version-row__indicator">
-                        <div className={`version-row__dot${i === 0 ? ' latest' : ''}`} />
-                        {i < plugin.versions!.length - 1 && <div className="version-row__line" />}
+                        <div className={`version-row__dot${v.version === plugin.latest_version ? ' latest' : ''}`} />
+                        {i < shownVersions.length - 1 && <div className="version-row__line" />}
                       </div>
                       <div className="version-row__content">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono font-bold" style={{ color: i === 0 ? 'var(--acc)' : 'var(--text)' }}>v{v.version}</span>
-                          {i === 0 && <Pill variant="acc">Dernière</Pill>}
+                          <span className="font-mono font-bold" style={{ color: v.version === plugin.latest_version ? 'var(--acc)' : 'var(--text)' }}>v{v.version}</span>
+                          {v.version === plugin.latest_version && <Pill variant="acc">Dernière</Pill>}
                           {v.is_yanked && <Pill variant="danger">Retiré</Pill>}
                           {v.is_stable && !v.is_yanked && <Pill variant="success">Stable</Pill>}
                           <span className="text-faint text-xs"><RelativeTime date={v.created_at} /></span>
@@ -502,7 +461,7 @@ export default function PluginDetailPage() {
             stats={[
               { value: (plugin.download_count ?? 0).toLocaleString('fr'), label: 'téléchargements' },
               { value: avgRating > 0 ? avgRating.toFixed(1) : '—', label: `note (${plugin.rating_count ?? 0})` },
-              { value: plugin.versions?.length ?? 0, label: 'versions' },
+              { value: shownVersions.filter(isInstallable).length, label: 'versions' },
             ]}
             links={[
               plugin.homepage && { icon: <Globe size={13} />, content: 'Site officiel', href: plugin.homepage },
@@ -519,18 +478,18 @@ export default function PluginDetailPage() {
           </AboutPanel>
 
           <Panel title="Niveau de confiance">
-            {report?.merkle_root ? (
+            {latestRoot ? (
               <div className="flex items-center gap-2" style={{ marginBottom: 10 }}>
                 <StatusIcon status="passed" size={16} />
                 <div style={{ minWidth: 0 }}>
-                  <div className="text-xs font-bold" style={{ color: 'var(--success)' }}>Pipeline signé</div>
-                  <div className="eyebrow" style={{ color: 'var(--text3)', wordBreak: 'break-all' }}>
-                    {report.merkle_root.slice(0, 16)}…
+                  <div className="text-xs font-bold" style={{ color: 'var(--success)' }}>Empreinte vérifiée à l'installation</div>
+                  <div className="eyebrow" style={{ color: 'var(--text3)', wordBreak: 'break-all' }} title={latestRoot}>
+                    {shortRoot(latestRoot)}
                   </div>
                 </div>
               </div>
             ) : (
-              <div className="text-xs text-faint" style={{ marginBottom: 10 }}>Rapport de signature en attente.</div>
+              <div className="text-xs text-faint" style={{ marginBottom: 10 }}>Aucune version installable.</div>
             )}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {plugin.slug.includes('xcore') && (

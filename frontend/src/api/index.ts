@@ -1,4 +1,5 @@
 import type {
+  PublicSecuritySummary,
   ApiKey,
   ApiKeyCreated,
   Category,
@@ -104,6 +105,9 @@ export async function tryRefresh(): Promise<string | null> {
   return _refreshing;
 }
 
+/** Émis quand la session n'est plus valable (voir App.tsx). */
+export const SESSION_ENDED_EVENT = "xc:session-ended";
+
 async function call<T>(
   path: string,
   opts: RequestInit = {},
@@ -125,6 +129,14 @@ async function call<T>(
   if (res.status === 401 && _retry) {
     const newToken = await tryRefresh();
     if (newToken) return call<T>(path, opts, false);
+  }
+  // Jeton refusé même après rafraîchissement : session révoquée ou compte
+  // suspendu (le backend invalide les jetons d'un compte banni). Sans ce
+  // signal, l'interface restait « connectée » avec des appels tous en échec.
+  if (res.status === 401 && token) {
+    setToken(null);
+    setRefreshToken(null);
+    window.dispatchEvent(new Event(SESSION_ENDED_EVENT));
   }
 
   if (!res.ok) {
@@ -419,6 +431,8 @@ export const teams = {
 // ── Plugins ────────────────────────────────────────────────────────────────────
 
 export const plugins = {
+  security: (slug: string, version: string) =>
+    call<PublicSecuritySummary>(`/marketplace/plugins/${slug}/versions/${encodeURIComponent(version)}/security`),
   list: (
     params: {
       limit?: number;
@@ -596,11 +610,15 @@ export const admin = {
     ),
   updateSubmissionStatus: (
     id: string,
-    status: "approved" | "rejected" | "manual_review" | "pending",
+    status: "approved" | "rejected" | "manual_review",
+    reason?: string,
   ) =>
-    call<Submission>(`/xadmin/submissions/${id}/status?new_status=${status}`, {
-      method: "PATCH",
-    }),
+    call<Submission>(
+      `/xadmin/submissions/${id}/status?${new URLSearchParams(
+        reason ? { new_status: status, reason } : { new_status: status },
+      )}`,
+      { method: "PATCH" },
+    ),
 
   // ── Catégories (xadmin /categories) ──────────────────────────────────────
   categoriesList: () => call<any[]>("/xadmin/categories"),
@@ -668,11 +686,13 @@ export const admin = {
     ),
   serviceSubmissions: (params: any = {}) =>
     call<ServiceSubmission[]>(`/xservices/admin/submissions?${new URLSearchParams(params)}`),
+  serviceSubmissionReport: (id: string) =>
+    call<SubmissionReport>(`/xservices/admin/submissions/${id}/report`),
   approveServiceSubmission: (id: string) =>
     call<any>(`/xservices/admin/submissions/${id}/approve`, { method: "POST" }),
-  rejectServiceSubmission: (id: string, reason?: string) =>
+  rejectServiceSubmission: (id: string, reason: string) =>
     call<any>(
-      `/xservices/admin/submissions/${id}/reject?${new URLSearchParams(reason ? { reason } : {})}`,
+      `/xservices/admin/submissions/${id}/reject?${new URLSearchParams({ reason })}`,
       { method: "POST" },
     ),
 };
@@ -821,6 +841,8 @@ export const submissions = {
 // plutôt que des extensions XCore.
 
 export const services = {
+  security: (slug: string, version: string) =>
+    call<PublicSecuritySummary>(`/xservices/services/${slug}/versions/${encodeURIComponent(version)}/security`),
   list: (
     params: {
       limit?: number;

@@ -89,6 +89,12 @@ function GateRow({ gate }: { gate: PipelineGate }) {
   )
 }
 
+const DECISION_LABEL: Record<string, string> = {
+  approved: 'approuvée',
+  rejected: 'rejetée',
+  manual_review: 'remise en révision',
+}
+
 export default function PipelineReport({
   submissionId,
   fetchReport,
@@ -117,7 +123,7 @@ export default function PipelineReport({
   const summary = report.summary
   const score = report.anomaly_score ?? 0
   const status = report.status as SubmissionStatus | undefined
-  const scoreColor = score <= 20 ? 'var(--success)' : score < 50 ? 'var(--warning)' : score < 80 ? '#ff8c00' : '#ff4444'
+  const scoreColor = score < 20 ? 'var(--success)' : score < 50 ? 'var(--warning)' : score < 80 ? '#ff8c00' : '#ff4444'
 
   return (
     <div className="pipeline-report">
@@ -154,6 +160,17 @@ export default function PipelineReport({
         </div>
       </div>
 
+      {report.admin_decision && (
+        <div className={`alert ${report.admin_decision.status === 'rejected' ? 'alert-danger' : 'alert-info'}`} style={{ marginTop: 12 }}>
+          <StatusIcon status={report.admin_decision.status} size={14} />
+          <span className="text-xs">
+            Décision de modération : <strong>{DECISION_LABEL[report.admin_decision.status] ?? report.admin_decision.status}</strong>
+            {report.admin_decision.at && ` le ${new Date(report.admin_decision.at).toLocaleString('fr')}`}
+            {report.admin_decision.reason && <> — {report.admin_decision.reason}</>}
+          </span>
+        </div>
+      )}
+
       {gates.length > 0 && (
         <div className="list" style={{ marginTop: 12 }}>
           {gates.map((gate) => <GateRow key={gate.gate} gate={gate} />)}
@@ -169,7 +186,7 @@ export default function PipelineReport({
 
       {report.merkle_root && (
         <div style={{ marginTop: 12, padding: '8px 12px', background: 'var(--surface)', borderRadius: 'var(--r-md)', border: '1px solid var(--border)' }}>
-          <span className="text-xs text-faint font-mono">merkle: {report.merkle_root}</span>
+          <span className="text-xs text-faint font-mono" style={{ wordBreak: 'break-all' }}>empreinte : {report.merkle_root}</span>
         </div>
       )}
     </div>

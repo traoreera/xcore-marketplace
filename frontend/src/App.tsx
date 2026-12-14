@@ -3,7 +3,7 @@ import { Routes, Route, Navigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { useAuthStore } from './stores/auth'
 import { useThemeStore } from './stores/theme'
-import { getToken } from './api'
+import { getToken, SESSION_ENDED_EVENT } from './api'
 import { useXPulse } from './hooks/useXPulse'
 import { useToast } from './components/Toast'
 import { useNotificationsStore } from './stores/notifications'
@@ -79,12 +79,44 @@ export default function App() {
       }
       queryClient.invalidateQueries({ queryKey: ['my-service-submissions'] })
       queryClient.invalidateQueries({ queryKey: ['my-services'] })
+    } else if (event.event === 'SUBMISSION_STATUS_CHANGED' || event.event === 'SERVICE_SUBMISSION_STATUS_CHANGED') {
+      // Décision d'un admin (approbation, rejet motivé, remise en révision).
+      const isService = event.event === 'SERVICE_SUBMISSION_STATUS_CHANGED'
+      const name = (isService ? event.service_name : event.plugin_name) as string
+      const version = (isService ? event.service_version : event.plugin_version) as string
+      const label = `${name} v${version}`
+      const reason = event.reason ? ` Motif : ${event.reason}` : ''
+      if (event.status === 'approved') {
+        toast(`${label} a été approuvé par un administrateur.`, 'success')
+        pushNotif({ type: 'success', title: 'Version approuvée', message: `${label} est maintenant installable.`, link: '/dashboard' })
+      } else if (event.status === 'rejected') {
+        toast(`${label} a été rejeté par un administrateur.${reason}`, 'error')
+        pushNotif({ type: 'error', title: 'Version rejetée', message: `${label} a été rejeté.${reason}`, link: '/dashboard' })
+      } else if (event.status === 'manual_review') {
+        toast(`${label} a été remis en révision.`, 'info')
+        pushNotif({ type: 'warning', title: 'Remise en révision', message: `${label} n'est plus installable le temps de la révision.`, link: '/dashboard' })
+      }
+      queryClient.invalidateQueries({ queryKey: isService ? ['my-service-submissions'] : ['my-submissions'] })
+      queryClient.invalidateQueries({ queryKey: isService ? ['my-services'] : ['my-plugins'] })
+      queryClient.invalidateQueries({ queryKey: ['submission-report', event.submission_id] })
     } else if (event.event === 'ADMIN_BROADCAST') {
       const text = event.text as string
       toast(text, 'info')
       pushNotif({ type: 'info', title: "Message de l'équipe", message: text })
     }
   }, !!user)
+
+  // Session révoquée / compte suspendu : on quitte l'interface connectée.
+  useEffect(() => {
+    const onEnded = () => {
+      if (!useAuthStore.getState().user) return
+      useAuthStore.setState({ user: null })
+      queryClient.clear()
+      toast('Votre session a pris fin (déconnexion ailleurs ou compte suspendu). Reconnectez-vous.', 'error')
+    }
+    window.addEventListener(SESSION_ENDED_EVENT, onEnded)
+    return () => window.removeEventListener(SESSION_ENDED_EVENT, onEnded)
+  }, [queryClient, toast])
 
   useEffect(() => {
     if (theme === 'light') {

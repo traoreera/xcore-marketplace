@@ -23,6 +23,8 @@ export interface PluginVersion {
   yanked_reason?: string
   publish_status: string
   changelog?: string
+  /** Empreinte validée par le pipeline (tree1-sha256:… ou ancien format). */
+  merkle_root?: string | null
   created_at: string
 }
 
@@ -221,7 +223,16 @@ export interface SubmissionReport {
   recommendation?: string | null
   gates?: PipelineGate[]
   error?: string | null
+  /** Décision d'un admin après le pipeline (motif visible du développeur). */
+  admin_decision?: AdminDecision | null
   [key: string]: unknown
+}
+
+export interface AdminDecision {
+  status: 'approved' | 'rejected' | 'manual_review'
+  reason?: string | null
+  by?: string | null
+  at?: string | null
 }
 
 export interface Webhook {
@@ -312,6 +323,7 @@ export interface ServiceVersion {
   yanked_reason?: string | null
   publish_status: string
   changelog?: string | null
+  merkle_root?: string | null
   created_at: string
 }
 
@@ -506,4 +518,14 @@ export interface SigningKey {
   created_at: string
   updated_at: string
   configured: boolean
+}
+
+/** GET …/{slug}/versions/{version}/security — résumé public. */
+export interface PublicSecuritySummary {
+  version: string
+  merkle_root?: string | null
+  pipeline_status?: string | null
+  anomaly_score?: number | null
+  manually_approved: boolean
+  gates: { gate: string; status: string; findings: Record<string, number> }[]
 }

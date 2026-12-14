@@ -6,14 +6,14 @@ import {
   KeyRound, Plus, Trash2, FileSignature, Loader2, Folder,
   Package, Activity, Boxes, Search, Tag, X, Pencil, HardDrive,
 } from 'lucide-react'
-import { deployments as deploymentsApi, devkeys as devkeysApi, github as githubApi, plugins as pluginsApi, services as servicesApi, xdeployArtifacts as xdeployArtifactsApi } from '../../api'
+import { deployments as deploymentsApi, devkeys as devkeysApi, plugins as pluginsApi, services as servicesApi, xdeployArtifacts as xdeployArtifactsApi } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import { useToast } from '../../components/Toast'
 import { PageLoading } from '../../components/Skeleton'
 import { Tabs, Panel, Pill, StatusIcon, RelativeTime, RevealedKeyBanner } from '../../components/ui'
 import type { TabItem } from '../../components/ui'
-import type { ApiKey, ApiKeyCreated, Deployment, GHTag, Manifest, ManifestItem, Plugin, Project, ServiceSummary, SigningKey, XDeployArtifact } from '../../types'
-import { parseGithubRepo } from '../../utils/github'
+import { isInstallable, publicVersions, type VersionLike } from '../../utils/versions'
+import type { ApiKey, ApiKeyCreated, Deployment, Manifest, ManifestItem, Plugin, Project, ServiceSummary, SigningKey, XDeployArtifact } from '../../types'
 
 const STATUS_LABEL: Record<string, string> = { running: 'En cours', succeeded: 'Réussi', failed: 'Échoué', pending: 'En attente' }
 const STATUS_FILTERS = [
@@ -110,13 +110,9 @@ function ManifestItemPicker({ onAdd }: { onAdd: (item: ManifestItem) => void }) 
     enabled: !!selected,
   })
 
-  const repo = parseGithubRepo((detail as any)?.repository)
-  const { data: tags, isLoading: tagsLoading } = useQuery<GHTag[]>({
-    queryKey: ['manifest-picker-tags', repo?.owner, repo?.repo],
-    queryFn: () => githubApi.tags(repo!.owner, repo!.repo),
-    enabled: !!repo,
-    retry: false,
-  })
+  // Seules les versions installables (approuvées, non retirées) : un tag Git
+  // sans version validée ne s'installe pas — la route d'install le refuse.
+  const installable = publicVersions((detail as any)?.versions as VersionLike[] | undefined).filter(isInstallable)
 
   const select = (item: Plugin | ServiceSummary) => {
     setSelected({ slug: item.slug, name: item.name, latestVersion: item.latest_version })
@@ -140,23 +136,22 @@ function ManifestItemPicker({ onAdd }: { onAdd: (item: ManifestItem) => void }) 
         </div>
         <div className="input-wrap mb-3">
           <label className="input-label">Version</label>
-          {repo ? (
-            tagsLoading ? (
-              <div className="text-xs text-faint flex items-center gap-1" style={{ padding: '6px 0' }}><Loader2 size={11} className="spin" /> Chargement des tags Git ({repo.owner}/{repo.repo})…</div>
-            ) : (tags?.length ?? 0) > 0 ? (
-              <select className="select" value={version} onChange={(e) => setVersion(e.target.value)}>
-                <option value="">Choisir un tag…</option>
-                {tags!.map((t) => <option key={t.name} value={t.name.replace(/^v/, '')}>{t.name}</option>)}
-              </select>
-            ) : (
-              <input className="input" value={version} onChange={(e) => setVersion(e.target.value)} placeholder="Ex: 1.0.0" />
-            )
+          {!detail ? (
+            <div className="text-xs text-faint flex items-center gap-1" style={{ padding: '6px 0' }}><Loader2 size={11} className="spin" /> Chargement des versions…</div>
+          ) : installable.length > 0 ? (
+            <select className="select" value={version} onChange={(e) => setVersion(e.target.value)}>
+              <option value="">Toujours la dernière installable</option>
+              {installable.map((v) => (
+                <option key={v.version} value={v.version}>
+                  v{v.version}{v.version === (detail as any)?.latest_version ? ' (dernière)' : ''}
+                </option>
+              ))}
+            </select>
           ) : (
-            <input className="input" value={version} onChange={(e) => setVersion(e.target.value)} placeholder="Ex: 1.0.0" />
+            <p className="text-xs" style={{ color: 'var(--danger)' }}>Aucune version installable pour ce composant.</p>
           )}
-          {!repo && <p className="text-xs text-faint mt-1">Pas de dépôt GitHub lié — version saisie à la main.</p>}
         </div>
-        <button className="btn btn-primary btn-sm" onClick={confirmAdd}><Plus size={13} /> Ajouter au manifeste</button>
+        <button className="btn btn-primary btn-sm" disabled={!!detail && installable.length === 0} onClick={confirmAdd}><Plus size={13} /> Ajouter au manifeste</button>
       </div>
     )
   }

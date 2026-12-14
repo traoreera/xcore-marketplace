@@ -12,9 +12,11 @@ import { services as servicesApi } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import { useToast } from '../../components/Toast'
 import { PageLoading } from '../../components/Skeleton'
-import { Tabs, Panel, AboutPanel, Pill, StatusIcon, RelativeTime } from '../../components/ui'
+import SecuritySummary from '../../components/SecuritySummary'
+import { formatVersion, isInstallable, publicVersions } from '../../utils/versions'
+import { Tabs, Panel, AboutPanel, Pill, RelativeTime } from '../../components/ui'
 import type { TabItem } from '../../components/ui'
-import type { ServiceRating, ServiceDoc, SubmissionReport, Service } from '../../types'
+import type { ServiceRating, ServiceDoc, Service } from '../../types'
 
 function StarRating({ value, onChange, readonly = false }: {
   value: number; onChange?: (v: number) => void; readonly?: boolean
@@ -81,17 +83,6 @@ export default function ServiceDetailPage() {
     enabled: !!slug,
   })
 
-  const { data: reportData } = useQuery({
-    queryKey: ['service-security', slug, service?.latest_version],
-    queryFn: async () => {
-      const subs = await servicesApi.submissions.list()
-      const approved = subs.find((s) => s.service_name === service?.name && s.status === 'approved')
-      if (approved) return servicesApi.submissions.report(approved.id)
-      return null
-    },
-    enabled: !!service?.latest_version,
-  })
-
   const { data: docsData, isLoading: docsLoading } = useQuery<ServiceDoc>({
     queryKey: ['service-docs', slug],
     queryFn: () => servicesApi.docs.get(slug!),
@@ -150,14 +141,15 @@ export default function ServiceDetailPage() {
   const hasReadme = !!docsData?.readme
   const hasIntegration = !!docsData?.integration
   const ratingList = ratings ?? []
-  const report = reportData as SubmissionReport | null | undefined
+  // Public : versions installables + retirées ; jamais en révision ni rejetées.
+  const shownVersions = publicVersions(service.versions)
 
   const tabs: TabItem<Tab>[] = [
     { id: 'apercu', label: 'Aperçu', icon: <Server size={14} /> },
     { id: 'readme', label: 'Documentation', icon: <BookOpen size={14} />, hidden: !hasReadme && !docsLoading },
     { id: 'securite', label: 'Sécurité', icon: <Shield size={14} /> },
     { id: 'integration', label: 'Intégration', icon: <Wrench size={14} />, hidden: !hasIntegration && !docsLoading },
-    { id: 'versions', label: 'Versions', icon: <History size={14} />, count: service.versions?.length || undefined },
+    { id: 'versions', label: 'Versions', icon: <History size={14} />, count: shownVersions.length || undefined },
     { id: 'avis', label: 'Avis', icon: <MessageSquare size={14} />, count: ratingList.length },
   ]
 
@@ -203,7 +195,7 @@ export default function ServiceDetailPage() {
                 {[
                   { label: 'Installations', value: (service.install_count ?? 0).toLocaleString('fr'), icon: <Download size={16} /> },
                   { label: 'Note moyenne', value: service.avg_rating > 0 ? `${service.avg_rating.toFixed(1)} / 5` : '—', icon: <Star size={16} /> },
-                  { label: 'Versions', value: service.versions?.length ?? 0, icon: <History size={16} /> },
+                  { label: 'Versions', value: shownVersions.filter(isInstallable).length, icon: <History size={16} /> },
                 ].map(({ label, value, icon }) => (
                   <Panel key={label}>
                     <div style={{ textAlign: 'center' }}>
@@ -230,43 +222,33 @@ export default function ServiceDetailPage() {
           )}
 
           {tab === 'securite' && (
-            <Panel title={<span className="flex items-center gap-2"><Shield size={16} style={{ color: 'var(--acc)' }} /> Rapport de sécurité Hub — v{service.latest_version}</span>}>
-              {report ? (
-                <div className="list" style={{ border: 'none' }}>
-                  {report.gates?.map((gate) => (
-                    <div className="list-row" key={gate.gate} style={{ cursor: 'default' }}>
-                      <StatusIcon status={gate.status} />
-                      <div className="list-row__main"><div className="list-row__title" style={{ color: 'var(--text)' }}>{gate.gate}</div></div>
-                      <div className="list-row__side"><Pill variant={gate.status === 'passed' ? 'success' : 'warning'}>{gate.status === 'passed' ? 'OK' : gate.status}</Pill></div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="empty"><Loader2 size={24} className="spin mb-4" /><div className="empty__text">Génération du rapport public en cours…</div></div>
-              )}
+            <Panel title={<span className="flex items-center gap-2"><Shield size={16} style={{ color: 'var(--acc)' }} /> Rapport de sécurité Hub — {formatVersion(service.latest_version)}</span>}>
+              <SecuritySummary queryKey="service-security" version={service.latest_version} fetchSummary={(v) => servicesApi.security(service.slug, v)} />
             </Panel>
           )}
 
           {tab === 'versions' && (
-            <Panel title={`Historique des versions (${service.versions?.length ?? 0})`}>
-              {(!service.versions || service.versions.length === 0) ? (
+            <Panel title={`Historique des versions (${shownVersions.length})`}>
+              {shownVersions.length === 0 ? (
                 <div className="text-faint text-sm" style={{ padding: '24px 0' }}>Aucune version disponible.</div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column' }}>
-                  {service.versions.map((v, i) => (
+                  {shownVersions.map((v, i) => (
                     <div key={v.id} className="version-row">
                       <div className="version-row__indicator">
-                        <div className={`version-row__dot${i === 0 ? ' latest' : ''}`} />
-                        {i < service.versions.length - 1 && <div className="version-row__line" />}
+                        <div className={`version-row__dot${v.version === service.latest_version ? ' latest' : ''}`} />
+                        {i < shownVersions.length - 1 && <div className="version-row__line" />}
                       </div>
                       <div className="version-row__content">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono font-bold" style={{ color: i === 0 ? 'var(--acc)' : 'var(--text)' }}>v{v.version}</span>
-                          {i === 0 && <Pill variant="acc">Dernière</Pill>}
+                          <span className="font-mono font-bold" style={{ color: v.version === service.latest_version ? 'var(--acc)' : 'var(--text)' }}>v{v.version}</span>
+                          {v.version === service.latest_version && <Pill variant="acc">Dernière</Pill>}
                           {v.is_yanked && <Pill variant="danger">Retiré</Pill>}
+                          {v.is_stable && !v.is_yanked && <Pill variant="success">Stable</Pill>}
                           <span className="text-faint text-xs"><RelativeTime date={v.created_at} /></span>
                         </div>
                         {v.changelog && <p className="text-sm text-muted" style={{ marginTop: 4 }}>{v.changelog}</p>}
+                        {v.is_yanked && v.yanked_reason && <div className="text-xs mt-1" style={{ color: 'var(--danger)' }}>{v.yanked_reason}</div>}
                       </div>
                     </div>
                   ))}
@@ -341,7 +323,7 @@ export default function ServiceDetailPage() {
             stats={[
               { value: (service.install_count ?? 0).toLocaleString('fr'), label: 'installations' },
               { value: service.avg_rating > 0 ? service.avg_rating.toFixed(1) : '—', label: `note (${service.rating_count})` },
-              { value: service.versions?.length ?? 0, label: 'versions' },
+              { value: shownVersions.filter(isInstallable).length, label: 'versions' },
             ]}
             links={[
               service.homepage && { icon: <Globe size={13} />, content: 'Site officiel', href: service.homepage },

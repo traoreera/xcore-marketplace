@@ -12,7 +12,7 @@ import type { GHLink, GHRepo, GHTag, ServiceSummary, ServiceSubmission, ServiceC
 
 function ServiceSubmissionRow({ sub }: { sub: ServiceSubmission }) {
   const [expanded, setExpanded] = useState(false)
-  const canExpand = sub.status === 'approved' || sub.status === 'rejected' || sub.status === 'manual_review'
+  const canExpand = sub.status === 'approved' || sub.status === 'rejected' || sub.status === 'manual_review' || sub.status === 'failed'
 
   return (
     <>
