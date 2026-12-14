@@ -20,11 +20,12 @@ def audit_router(db: Any) -> APIRouter:
         action: Optional[str] = Query(None),
         limit: int = Query(50, le=200),
         offset: int = 0,
-        current_user: AuthPayload = Depends(require_permission("audit:read")),
+        # Journal plateforme complet : admin uniquement. `audit:read` est aussi
+        # accordé aux propriétaires de tenant, il ne doit pas suffire ici.
+        current_user: AuthPayload = Depends(require_permission("admin:*")),
     ) -> Any:
         """Liste les logs d'audit. Filtrable par utilisateur et action."""
         async with db.session() as session:
-            session.execute
             rows = await session.execute(
                 sql_text("""
                     SELECT id, user_id, action, resource, meta, ip_address, created_at

@@ -53,7 +53,7 @@ def admin_router(db: Any, cache: Any = None, token_service: Any = None) -> APIRo
     @router.get("/users/{user_id}", response_model=UserAdminResponse)
     async def get_user(
         user_id: str,
-        _: AuthPayload = Depends(require_permission("user:read")),
+        _: AuthPayload = Depends(require_permission("admin:*")),
     ) -> Any:
         async with db.session() as session:
             repo = UserRepository(session)

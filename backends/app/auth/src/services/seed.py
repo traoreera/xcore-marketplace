@@ -168,7 +168,6 @@ USER_PERMISSIONS: list[str] = [
     "submissions:write",
     "services:write",
     "rating:create",
-    "user:read",
 ]
 
 # Propriétaire d'un tenant — gestion de SON tenant, pas de privilèges plateforme.
@@ -179,7 +178,6 @@ TENANT_ADMIN_PERMISSIONS: list[str] = [
     "invites:write",
     "audit:read",
     "rbac:read",
-    "user:read",
     "license:read",
 ]
 

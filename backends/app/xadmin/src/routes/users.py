@@ -84,7 +84,7 @@ def users_router(db: Any) -> APIRouter:
     @router.get("/{user_id}", response_model=UserAdminOut)
     async def get_user(
         user_id: str,
-        current_user: AuthPayload = Depends(require_permission("user:read")),
+        current_user: AuthPayload = Depends(require_permission("admin:*")),
     ) -> Any:
         async with db.session() as session:
             row = await session.execute(
@@ -125,7 +125,7 @@ def users_router(db: Any) -> APIRouter:
     @router.get("/{user_id}/github", response_model=UserGitHubOut)
     async def get_user_github(
         user_id: str,
-        current_user: AuthPayload = Depends(require_permission("user:read")),
+        current_user: AuthPayload = Depends(require_permission("admin:*")),
     ) -> Any:
         async with db.session() as session:
             row = await session.execute(

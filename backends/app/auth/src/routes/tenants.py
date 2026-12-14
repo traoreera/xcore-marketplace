@@ -121,13 +121,15 @@ def tenants_router(db: Any, events: XAuthEvents | None = None) -> APIRouter:
     @router.get("/{tenant_id}", response_model=TenantResponse)
     async def get_tenant(
         tenant_id: str,
-        _: AuthPayload = Depends(get_current_user),
+        payload: AuthPayload = Depends(get_current_user),
     ) -> Any:
         async with db.session() as session:
             repo = TenantRepository(session)
             tenant = await repo.get(tenant_id)
             if tenant is None:
                 raise HTTPException(status_code=404, detail="Tenant not found")
+            # Membres du tenant (ou admin plateforme) uniquement.
+            await _require_tenant_scope(session, payload, tenant_id)
             return tenant
 
     @router.patch("/{tenant_id}", response_model=TenantResponse)
