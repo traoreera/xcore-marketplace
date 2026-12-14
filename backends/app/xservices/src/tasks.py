@@ -12,6 +12,30 @@ from xcore.sdk import task
 logger = logging.getLogger("hub.xservices.tasks")
 
 
+_GITHUB_REPO_RE = None
+
+
+def _github_repo_url(value) -> str | None:
+    """`https://github.com/owner/repo` normalisé, ou None si `value` n'est pas
+    un dépôt GitHub (URL github.com ou forme courte owner/repo). L'installation
+    télécharge le code depuis l'API GitHub : un autre hébergeur serait
+    ininstallable."""
+    import re
+
+    global _GITHUB_REPO_RE
+    if _GITHUB_REPO_RE is None:
+        _GITHUB_REPO_RE = re.compile(
+            r"(?:https?://(?:www\.)?github\.com/)?([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?",
+            re.IGNORECASE,
+        )
+    if not isinstance(value, str):
+        return None
+    m = _GITHUB_REPO_RE.fullmatch(value.strip())
+    if not m or m.group(1) in (".", "..") or m.group(2) in (".", ".."):
+        return None
+    return f"https://github.com/{m.group(1)}/{m.group(2)}"
+
+
 def _http_url(value, allow_github_short: bool = False) -> str | None:
     """URL http(s) du manifeste, sinon None : ces champs finissent dans un
     <a href> côté frontend (un `javascript:` y serait un XSS stocké).
@@ -218,16 +242,11 @@ async def _run_pipeline(
             ownership_conflict = (
                 existing_svc is not None and existing_svc.developer_id != developer_id
             )
-            if ownership_conflict:
-                sub.status = "rejected"
-                logger.warning(
-                    "[task] Soumission rejetée : %s (slug=%s) appartient à un autre "
-                    "développeur (submitted by=%s, owner=%s)",
-                    service_name, slug, developer_id, existing_svc.developer_id,
-                )
-            elif result.status != SubmissionStatus.REJECTED:
-                svc = existing_svc
-
+            _meta: dict = {}
+            publishable = (
+                not ownership_conflict and result.status != SubmissionStatus.REJECTED
+            )
+            if publishable:
                 _meta = _extract_service_yaml_meta(zip_path)
 
                 # Fallback : si la source est github et que service.yaml n'a pas de
@@ -239,6 +258,37 @@ async def _run_pipeline(
                     and not _meta.get("repository")
                 ):
                     _meta["repository"] = f"https://github.com/{sub.github_repo}"
+                _meta["repository"] = _github_repo_url(_meta.get("repository"))
+            # Dépôt GitHub obligatoire : l'installation sur les VPS se fait
+            # depuis ce dépôt au tag de la version (les ZIP envoyés ne sont pas
+            # conservés) — sans dépôt, une version publiée serait ininstallable.
+            missing_repository = publishable and not (
+                _meta.get("repository")
+                or (existing_svc is not None and _github_repo_url(existing_svc.repository))
+            )
+            if ownership_conflict:
+                sub.status = "rejected"
+                logger.warning(
+                    "[task] Soumission rejetée : %s (slug=%s) appartient à un autre "
+                    "développeur (submitted by=%s, owner=%s)",
+                    service_name, slug, developer_id, existing_svc.developer_id,
+                )
+            elif missing_repository:
+                msg = (
+                    "Un dépôt GitHub est obligatoire pour publier : déclarez `repository` "
+                    "(https://github.com/owner/repo ou owner/repo) dans service.yaml, ou soumettez "
+                    "depuis GitHub. Les installations sont téléchargées depuis ce dépôt au tag "
+                    "de la version et vérifiées contre l'empreinte validée ici."
+                )
+                sub.status = "rejected"
+                result.status = SubmissionStatus.REJECTED
+                result.error = msg
+                result.recommendation = msg
+                sub.report_json = json.dumps(result.to_dict(), ensure_ascii=False)
+                logger.warning("[task] Soumission rejetée : pas de dépôt GitHub (%s)", submission_id)
+            elif result.status != SubmissionStatus.REJECTED:
+                svc = existing_svc
+
 
                 if svc is None:
                     svc = await svc_service.create(

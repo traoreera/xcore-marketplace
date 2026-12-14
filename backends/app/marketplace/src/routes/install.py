@@ -146,6 +146,19 @@ async def _download_zip(repo_owner: str, repo_name: str, ref: str, github_token:
     return resp.content
 
 
+async def _verified_merkle(zip_data: bytes, expected: str | None, label: str) -> str:
+    """Refuse de servir un code différent de celui validé par le pipeline."""
+    from starlette.concurrency import run_in_threadpool
+
+    from sandbox.integrity import IntegrityError, check_merkle_root
+
+    try:
+        return await run_in_threadpool(check_merkle_root, zip_data, expected)
+    except IntegrityError as exc:
+        logger.error("[install] %s refusé — vérification d'intégrité : %s", label, exc)
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
 def _sign_zip(data: bytes, secret: str) -> str:
     return hmac.new(secret.encode(), data, hashlib.sha256).hexdigest()
 
@@ -167,6 +180,7 @@ def install_router(db: Any, master_key: bytes, ctx: Any) -> APIRouter:
           - X-Signature : hmac_sha256:<hex>
           - X-Plugin    : nom@version
           - X-Repo      : owner/repo@ref
+          - X-Merkle-Root : empreinte vérifiée du code (identique à la validation)
         """
         # 1. Authentifier la clé API — et vérifier qu'elle est bien rattachée à CE plugin
         user_id = await _resolve_api_key_for_plugin(x_api_key, slug, ctx)
@@ -208,6 +222,10 @@ def install_router(db: Any, master_key: bytes, ctx: Any) -> APIRouter:
             if not match:
                 raise HTTPException(status_code=404, detail=f"Version '{version}' introuvable ou retirée")
             target_version = version
+
+        target_obj = next(
+            v for v in plugin.versions if v.version == target_version and _is_installable(v)
+        )
 
         # 4. Extraire le repo GitHub depuis plugin.repository
         if not plugin.repository:
@@ -256,6 +274,13 @@ def install_router(db: Any, master_key: bytes, ctx: Any) -> APIRouter:
         logger.info("[install] %s@%s ← %s/%s@%s", slug, target_version, repo_owner, repo_name, ref)
         zip_data = await _download_zip(repo_owner, repo_name, ref, github_token)
 
+        # 8bis. Le code servi doit être exactement celui validé par le pipeline
+        # (merkle root de la gate 7) : un tag déplacé/réécrit après validation
+        # est refusé au lieu d'être déployé sur les VPS.
+        merkle_root = await _verified_merkle(
+            zip_data, target_obj.merkle_root, f"{slug}@{target_version}"
+        )
+
         # 9. Signer avec la clé HMAC de l'utilisateur (CLI user)
         secret = await _get_signing_secret(user_id, db, master_key)
         signature = _sign_zip(zip_data, secret)
@@ -279,6 +304,7 @@ def install_router(db: Any, master_key: bytes, ctx: Any) -> APIRouter:
                 "X-Signature": f"hmac_sha256:{signature}",
                 "X-Plugin": f"{plugin.name}@{target_version}",
                 "X-Repo": f"{repo_owner}/{repo_name}@{ref}",
+                "X-Merkle-Root": merkle_root,
                 "Content-Disposition": f'attachment; filename="{slug}-{target_version}.zip"',
             },
         )

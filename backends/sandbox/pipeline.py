@@ -17,6 +17,7 @@ from pipelines.models import (
 from pipelines.orchestrator import PipelineOrchestrator
 
 from .extractor import ExtractionError, cleanup, extract_plugin
+from .integrity import pristine_merkle_root
 from .runner import SandboxLimits
 
 from pipelines.service_orchestrator import ServicePipelineOrchestrator
@@ -77,7 +78,10 @@ class SandboxedPipeline:
                 developer_id=self.developer_id,
                 secret_key=self.secret_key,
             )
+            pristine = pristine_merkle_root(source_dir)
             result = await orchestrator.run_all(submission_id, plugin_name, plugin_version)
+            if result.merkle_root is not None:
+                result.merkle_root = pristine
         finally:
             cleanup(source_dir)
             logger.info(f"[SandboxedPipeline] Nettoyage {source_dir}")
@@ -166,7 +170,10 @@ class SandboxedServicePipeline:
                 developer_id=self.developer_id,
                 secret_key=self.secret_key,
             )
+            pristine = pristine_merkle_root(source_dir)
             result = await orchestrator.run_all(submission_id, service_name, service_version)
+            if result.merkle_root is not None:
+                result.merkle_root = pristine
         finally:
             cleanup(source_dir)
             logger.info("[SandboxedServicePipeline] Nettoyage %s", source_dir)
