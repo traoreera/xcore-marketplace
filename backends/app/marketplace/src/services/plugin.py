@@ -234,7 +234,9 @@ class PluginService:
 
         if anomaly_score >= SCORE_AUTO_REJECT:
             publish_status = "rejected"
-        elif anomaly_score <= self.SCORE_AUTO_PUBLISH:
+        # `<` comme determine_status() : un score de 20 donne "manual_review"
+        # au niveau de la soumission, il ne doit pas être auto-publié ici.
+        elif anomaly_score < self.SCORE_AUTO_PUBLISH:
             publish_status = "auto_published"
         else:
             publish_status = "manual_review"
@@ -250,7 +252,10 @@ class PluginService:
         )
         self._s.add(pv)
 
-        if publish_status in ("auto_published", "manual_review"):
+        # Une version en revue manuelle n'est PAS publiée : elle le sera quand un
+        # admin l'approuvera. On ne touche pas à is_published dans ce cas, pour
+        # ne pas dépublier les versions déjà approuvées du même plugin.
+        if publish_status == "auto_published":
             plugin.is_published = True
         elif publish_status == "rejected":
             plugin.is_published = False

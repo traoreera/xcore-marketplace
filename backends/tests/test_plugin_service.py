@@ -111,7 +111,7 @@ async def test_add_version_auto_published(session):
     pv = await svc.add_version(
         plugin=plugin,
         version="1.0.0",
-        anomaly_score=10,  # ≤ SCORE_AUTO_PUBLISH (30) → auto_published
+        anomaly_score=10,  # < SCORE_AUTO_PUBLISH (20) → auto_published
         is_stable=True,
     )
     await session.flush()
@@ -130,7 +130,34 @@ async def test_add_version_manual_review(session):
     await session.flush()
 
     assert pv.publish_status == "manual_review"
-    assert plugin.is_published is True  # visible mais sous revue
+    assert plugin.is_published is False  # invisible tant qu'un admin n'a pas approuvé
+
+
+@pytest.mark.asyncio
+async def test_add_version_score_20_is_manual_review(session):
+    """Aligné sur determine_status() : 20 n'est pas auto-publié."""
+    svc = PluginService(session)
+    plugin = await svc.create(developer_id="dev-1", name="Edge Plugin")
+    await session.flush()
+
+    pv = await svc.add_version(plugin=plugin, version="1.0.0", anomaly_score=20)
+    await session.flush()
+
+    assert pv.publish_status == "manual_review"
+    assert plugin.is_published is False
+
+
+@pytest.mark.asyncio
+async def test_manual_review_version_keeps_existing_publication(session):
+    """Une nouvelle version en revue ne dépublie pas un plugin déjà approuvé."""
+    svc = PluginService(session)
+    plugin = await svc.create(developer_id="dev-1", name="Known Plugin")
+    await session.flush()
+    await svc.add_version(plugin=plugin, version="1.0.0", anomaly_score=0)
+    await svc.add_version(plugin=plugin, version="1.1.0", anomaly_score=50)
+    await session.flush()
+
+    assert plugin.is_published is True
 
 
 @pytest.mark.asyncio

@@ -23,6 +23,12 @@ from ..services.service import ServiceService
 
 logger = logging.getLogger("hub.xservices.install")
 
+
+def _is_installable(version) -> bool:
+    """Seules les versions approuvées (auto ou par un admin) et non retirées
+    sont installables — jamais une version en revue manuelle ou rejetée."""
+    return version.publish_status == "auto_published" and not version.is_yanked
+
 _INSTALL_TMP = Path(tempfile.gettempdir()) / "xcore_service_install"
 _INSTALL_TMP.mkdir(exist_ok=True)
 
@@ -176,15 +182,16 @@ def service_install_router(db: Any, master_key: bytes, ctx: Any) -> APIRouter:
 
         target_version: str | None = None
         if version == "latest":
-            stable = [v for v in svc.versions if v.is_stable and not v.is_yanked]
+            installable = [v for v in svc.versions if _is_installable(v)]
+            stable = [v for v in installable if v.is_stable]
             if stable:
                 target_version = stable[0].version
-            elif svc.versions:
-                target_version = svc.versions[0].version
+            elif installable:
+                target_version = installable[0].version
             else:
                 raise HTTPException(status_code=404, detail="Aucune version disponible")
         else:
-            match = [v for v in svc.versions if v.version == version and not v.is_yanked]
+            match = [v for v in svc.versions if v.version == version and _is_installable(v)]
             if not match:
                 raise HTTPException(status_code=404, detail=f"Version '{version}' introuvable ou retirée")
             target_version = version

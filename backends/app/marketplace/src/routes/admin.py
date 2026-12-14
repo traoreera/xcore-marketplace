@@ -10,7 +10,7 @@ from sqlalchemy.orm import selectinload
 from xcore.kernel.api import AuthPayload
 from xcore.sdk import require_permission
 
-from ..models.plugin import Category, Plugin
+from ..models.plugin import Category, Plugin, PluginVersion
 from ..models.submission import Submission
 from ..schemas.plugin import PluginAdminUpdate, PluginOut, PluginVersionOut, VersionYankRequest
 from ..schemas.submission import SubmissionOut
@@ -212,9 +212,19 @@ def admin_router(db: Any, events=None) -> APIRouter:
                 select(Plugin).where(Plugin.slug == sub.plugin_name.lower().replace(" ", "-"))
             )
 
-            if new_status in ("approved", "manual_review"):
+            # Seule une approbation publie : remettre en revue manuelle ne doit pas
+            # rendre le plugin visible/installable.
+            if new_status == "approved":
                 if plugin:
                     plugin.is_published = True
+                    pv = await session.scalar(
+                        select(PluginVersion).where(
+                            PluginVersion.plugin_id == plugin.id,
+                            PluginVersion.version == sub.plugin_version,
+                        )
+                    )
+                    if pv is not None and pv.publish_status != "yanked":
+                        pv.publish_status = "auto_published"
             elif new_status == "rejected":
                 if plugin:
                     plugin.is_published = False

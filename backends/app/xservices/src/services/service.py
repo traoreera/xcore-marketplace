@@ -203,7 +203,9 @@ class ServiceService:
 
         if anomaly_score >= SCORE_AUTO_REJECT:
             publish_status = "rejected"
-        elif anomaly_score <= self.SCORE_AUTO_PUBLISH:
+        # `<` comme determine_status() : un score de 20 donne "manual_review"
+        # au niveau de la soumission, il ne doit pas être auto-publié ici.
+        elif anomaly_score < self.SCORE_AUTO_PUBLISH:
             publish_status = "auto_published"
         else:
             publish_status = "manual_review"
@@ -219,7 +221,10 @@ class ServiceService:
         )
         self._s.add(sv)
 
-        if publish_status in ("auto_published", "manual_review"):
+        # Une version en revue manuelle n'est PAS publiée : elle le sera quand un
+        # admin l'approuvera. On ne touche pas à is_published dans ce cas, pour
+        # ne pas dépublier les versions déjà approuvées du même service.
+        if publish_status == "auto_published":
             service.is_published = True
             if entry_class:
                 service.entry_class = entry_class
