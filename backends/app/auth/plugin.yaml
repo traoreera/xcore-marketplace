@@ -1,5 +1,5 @@
 name: auth
-version: 1.0.0
+version: 1.1.0
 author: xcore
 description: >
   Plugin d'authentification enterprise — multi-tenant, RBAC, audit log,

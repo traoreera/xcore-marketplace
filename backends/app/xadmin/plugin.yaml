@@ -1,5 +1,5 @@
 name: xadmin
-version: 0.1.0
+version: 0.2.0
 author: xcore team's
 description: >
   xadmin est un systeme d'administration pour marketplace
@@ -12,6 +12,9 @@ requires:
     version: ">=1.0.0, <1.3.0"
   - name: xdeployments
     version: ">=1.0.0"
+  # Règles de version / installabilité partagées (marketplace/src/services/versions.py)
+  - name: marketplace
+    version: ">=2.0.0, <3.0.0"
 
 permissions: []
 

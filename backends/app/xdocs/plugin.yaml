@@ -1,5 +1,5 @@
 name: xdocs
-version: 1.0.0
+version: 1.0.1
 author: xcore team's
 description: >
   A plugin for a marketplace documentation
@@ -9,7 +9,7 @@ entry_point: src/main.py
 
 requires:
   - name: marketplace
-    version: 1.0.0
+    version: ">=2.0.0, <3.0.0"
 
 permissions: []
 

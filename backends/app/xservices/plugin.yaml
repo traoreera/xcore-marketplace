@@ -1,5 +1,5 @@
 name: xservices
-version: 1.0.0
+version: 2.0.0
 author: xcore
 description: >
   Marketplace des extensions de service XCore.
@@ -15,6 +15,9 @@ requires:
     version: ">=1.0.0"
   - name: xdevkeys
     version: ">=1.0.0"
+  # Règles de version, empreinte et dépôt partagées avec marketplace (src/services/)
+  - name: marketplace
+    version: ">=2.0.0, <3.0.0"
 
 envconfiguration:
   # inject: true exige un fichier <plugin_dir>/.env qui existe réellement —
