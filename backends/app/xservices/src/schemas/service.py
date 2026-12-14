@@ -86,13 +86,11 @@ class ServiceOut(BaseModel):
         versions = getattr(obj, "versions", [])
         # Dernière version INSTALLABLE (mêmes règles que les routes install) :
         # xcli s'en sert pour les mises à jour.
-        installable = [
-            v for v in versions
-            if not getattr(v, "is_yanked", False)
-            and getattr(v, "publish_status", None) == "auto_published"
-        ]
-        if installable:
-            data.latest_version = getattr(installable[0], "version", None)
+        from app.marketplace.src.services.versions import latest_installable
+
+        latest = latest_installable(versions)
+        if latest is not None:
+            data.latest_version = latest.version
         return data
 
 
@@ -124,13 +122,11 @@ class ServiceSummary(BaseModel):
         versions = getattr(obj, "versions", [])
         # Dernière version INSTALLABLE (mêmes règles que les routes install) :
         # xcli s'en sert pour les mises à jour.
-        installable = [
-            v for v in versions
-            if not getattr(v, "is_yanked", False)
-            and getattr(v, "publish_status", None) == "auto_published"
-        ]
-        if installable:
-            data.latest_version = getattr(installable[0], "version", None)
+        from app.marketplace.src.services.versions import latest_installable
+
+        latest = latest_installable(versions)
+        if latest is not None:
+            data.latest_version = latest.version
         return data
 
 

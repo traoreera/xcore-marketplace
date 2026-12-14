@@ -16,7 +16,6 @@ from uuid import uuid4
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Query, status
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 
 from ..models.github import DeveloperGitHubToken
@@ -28,7 +27,7 @@ logger = logging.getLogger("hub.marketplace.install")
 
 
 from ..services.versions import find_version, is_installable as _is_installable
-from ..services.versions import latest_installable, newer_installable, version_key
+from ..services.versions import UpdateCheckRequest, latest_installable, update_info
 
 _INSTALL_TMP = Path(tempfile.gettempdir()) / "xcore_install"
 _INSTALL_TMP.mkdir(exist_ok=True)
@@ -189,82 +188,9 @@ def _sign_zip(data: bytes, secret: str) -> str:
 
 # ─── Mises à jour (agent VPS / xcli plugin update) ──────────────────────────
 
-_MAX_CHANGELOG = 20
-_MAX_BATCH = 100
-
-
-class InstalledPlugin(BaseModel):
-    slug: str = Field(..., min_length=1, max_length=128)
-    version: str | None = Field(None, max_length=64)
-
-
-class UpdateCheckRequest(BaseModel):
-    plugins: list[InstalledPlugin] = Field(..., max_length=_MAX_BATCH)
-
-
-def _version_out(v) -> dict:
-    return {
-        "version": v.version,
-        "is_stable": bool(v.is_stable),
-        "changelog": v.changelog,
-        "merkle_root": v.merkle_root,
-        "published_at": v.created_at.isoformat() if v.created_at else None,
-    }
-
 
 def _update_info(plugin, current: str | None) -> dict:
-    """État de mise à jour d'un plugin pour la version installée `current`.
-
-    - update_available : une version installable différente et plus récente
-      existe — ou la version installée n'est plus installable (retirée /
-      repassée en revue) et une autre l'est.
-    - must_update : la version installée a été retirée (yank) ou n'est plus
-      approuvée ; l'agent doit migrer, éventuellement en arrière (downgrade).
-    """
-    latest = latest_installable(plugin.versions)
-    installed = find_version(plugin.versions, current)
-
-    if current is None:
-        current_status = None
-    elif installed is None:
-        current_status = "unknown"
-    elif installed.is_yanked or installed.publish_status == "yanked":
-        current_status = "yanked"
-    elif _is_installable(installed):
-        current_status = "installable"
-    else:
-        current_status = "withdrawn"
-
-    is_latest = (
-        latest is not None and current is not None
-        and version_key(latest.version) == version_key(current)
-    )
-    must_update = current_status in ("yanked", "withdrawn") and latest is not None and not is_latest
-    newer_than_current = latest is not None and (
-        current is None or version_key(latest.version) > version_key(current)
-    )
-    update_available = latest is not None and not is_latest and (newer_than_current or must_update)
-
-    return {
-        "slug": plugin.slug,
-        "name": plugin.name,
-        "current": current,
-        "current_status": current_status,
-        "yanked_reason": installed.yanked_reason if current_status == "yanked" else None,
-        "latest_version": latest.version if latest else None,
-        "latest_merkle_root": latest.merkle_root if latest else None,
-        "update_available": update_available,
-        "must_update": must_update,
-        "downgrade": update_available and not newer_than_current,
-        "newer_versions": [
-            _version_out(v)
-            for v in newer_installable(plugin.versions, current)[:_MAX_CHANGELOG]
-        ],
-        "install_path": (
-            f"/app/marketplace/plugins/{plugin.slug}/install?version={latest.version}"
-            if update_available else None
-        ),
-    }
+    return update_info(plugin, current, "/app/marketplace/plugins")
 
 
 def install_router(db: Any, master_key: bytes, ctx: Any) -> APIRouter:

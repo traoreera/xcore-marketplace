@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Iterable, Optional, Sequence
 
 from packaging.version import InvalidVersion, Version
+from pydantic import BaseModel, Field
 
 
 def is_installable(version) -> bool:
@@ -67,3 +68,88 @@ def find_version(versions: Iterable, number: Optional[str]):
         if v.version == number or version_key(v.version) == wanted:
             return v
     return None
+
+
+# ─── Mises à jour (agent VPS / xcli … update) ───────────────────────────────
+
+_MAX_CHANGELOG = 20
+_MAX_BATCH = 100
+
+
+class InstalledItem(BaseModel):
+    slug: str = Field(..., min_length=1, max_length=128)
+    version: str | None = Field(None, max_length=64)
+
+
+class UpdateCheckRequest(BaseModel):
+    plugins: list[InstalledItem] = Field(..., max_length=_MAX_BATCH)
+
+
+class ServiceUpdateCheckRequest(BaseModel):
+    services: list[InstalledItem] = Field(..., max_length=_MAX_BATCH)
+
+
+def _version_out(v) -> dict:
+    return {
+        "version": v.version,
+        "is_stable": bool(v.is_stable),
+        "changelog": v.changelog,
+        "merkle_root": v.merkle_root,
+        "published_at": v.created_at.isoformat() if v.created_at else None,
+    }
+
+
+def update_info(item, current: str | None, install_prefix: str) -> dict:
+    """État de mise à jour d'un plugin/extension pour la version installée
+    `current` ; `install_prefix` : ex. "/app/marketplace/plugins".
+
+    - update_available : une version installable différente et plus récente
+      existe — ou la version installée n'est plus installable (retirée /
+      repassée en revue) et une autre l'est.
+    - must_update : la version installée a été retirée (yank) ou n'est plus
+      approuvée ; l'agent doit migrer, éventuellement en arrière (downgrade).
+    """
+    latest = latest_installable(item.versions)
+    installed = find_version(item.versions, current)
+
+    if current is None:
+        current_status = None
+    elif installed is None:
+        current_status = "unknown"
+    elif installed.is_yanked or installed.publish_status == "yanked":
+        current_status = "yanked"
+    elif is_installable(installed):
+        current_status = "installable"
+    else:
+        current_status = "withdrawn"
+
+    is_latest = (
+        latest is not None and current is not None
+        and version_key(latest.version) == version_key(current)
+    )
+    must_update = current_status in ("yanked", "withdrawn") and latest is not None and not is_latest
+    newer_than_current = latest is not None and (
+        current is None or version_key(latest.version) > version_key(current)
+    )
+    update_available = latest is not None and not is_latest and (newer_than_current or must_update)
+
+    return {
+        "slug": item.slug,
+        "name": item.name,
+        "current": current,
+        "current_status": current_status,
+        "yanked_reason": installed.yanked_reason if current_status == "yanked" else None,
+        "latest_version": latest.version if latest else None,
+        "latest_merkle_root": latest.merkle_root if latest else None,
+        "update_available": update_available,
+        "must_update": must_update,
+        "downgrade": update_available and not newer_than_current,
+        "newer_versions": [
+            _version_out(v)
+            for v in newer_installable(item.versions, current)[:_MAX_CHANGELOG]
+        ],
+        "install_path": (
+            f"{install_prefix}/{item.slug}/install?version={latest.version}"
+            if update_available else None
+        ),
+    }
