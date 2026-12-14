@@ -1,3 +1,4 @@
+import { safeHref } from '../../utils/url'
 import React, { useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -91,10 +92,10 @@ function ContributorSection({ contributor }: { contributor: Record<string, unkno
           <div className="flex gap-2 mt-3" style={{ flexWrap: 'wrap' }}>
             {license && <Pill>{license}</Pill>}
             {homepage && (
-              <a href={homepage} target="_blank" rel="noreferrer"><Pill variant="acc" icon={<Globe size={11} />}>Site web</Pill></a>
+              <a href={safeHref(homepage)} target="_blank" rel="noreferrer"><Pill variant="acc" icon={<Globe size={11} />}>Site web</Pill></a>
             )}
             {repository && (
-              <a href={repository} target="_blank" rel="noreferrer"><Pill icon={<GitBranch size={11} />}>Repository</Pill></a>
+              <a href={safeHref(repository)} target="_blank" rel="noreferrer"><Pill icon={<GitBranch size={11} />}>Repository</Pill></a>
             )}
           </div>
         </Panel>
@@ -289,12 +290,12 @@ export default function PluginDetailPage() {
               <Download size={13} /> {(plugin.download_count ?? 0).toLocaleString('fr')} téléchargements
             </span>
             {plugin.homepage && (
-              <a href={plugin.homepage} target="_blank" rel="noopener noreferrer" className="text-sm text-acc flex items-center gap-1">
+              <a href={safeHref(plugin.homepage)} target="_blank" rel="noopener noreferrer" className="text-sm text-acc flex items-center gap-1">
                 <Globe size={13} /> Site web <ExternalLink size={11} />
               </a>
             )}
             {plugin.repository && (
-              <a href={plugin.repository} target="_blank" rel="noopener noreferrer" className="text-sm text-acc flex items-center gap-1">
+              <a href={safeHref(plugin.repository)} target="_blank" rel="noopener noreferrer" className="text-sm text-acc flex items-center gap-1">
                 <GitBranch size={13} /> Code source <ExternalLink size={11} />
               </a>
             )}

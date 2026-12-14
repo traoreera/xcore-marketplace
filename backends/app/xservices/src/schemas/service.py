@@ -3,7 +3,24 @@ from __future__ import annotations
 from datetime import datetime
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def _http_url_or_none(value: Optional[str]) -> Optional[str]:
+    """homepage/repository sont rendus en <a href> : seules les URL http(s)
+    sont acceptées (un `javascript:` permettait un XSS stocké)."""
+    from urllib.parse import urlsplit
+
+    if value is None or not value.strip():
+        return None
+    cleaned = value.strip()
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError as exc:
+        raise ValueError("URL invalide") from exc
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        raise ValueError("Seules les URL http(s) sont acceptées")
+    return cleaned
 
 
 class CategoryOut(BaseModel):
@@ -99,6 +116,11 @@ class ServiceUpdate(BaseModel):
     homepage: Optional[str] = None
     repository: Optional[str] = None
     visibility: Optional[str] = None
+
+    @field_validator("homepage", "repository")
+    @classmethod
+    def _check_urls(cls, value: Optional[str]) -> Optional[str]:
+        return _http_url_or_none(value)
 
 
 class RatingCreate(BaseModel):

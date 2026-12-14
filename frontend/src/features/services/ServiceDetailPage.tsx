@@ -1,3 +1,4 @@
+import { safeHref } from '../../utils/url'
 import { useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -181,8 +182,8 @@ export default function ServiceDetailPage() {
               </div>
             )}
             <span className="text-muted text-sm flex items-center gap-1"><Download size={13} /> {(service.install_count ?? 0).toLocaleString('fr')} installations</span>
-            {service.homepage && <a href={service.homepage} target="_blank" rel="noopener noreferrer" className="text-sm text-acc flex items-center gap-1"><Globe size={13} /> Site web <ExternalLink size={11} /></a>}
-            {service.repository && <a href={service.repository} target="_blank" rel="noopener noreferrer" className="text-sm text-acc flex items-center gap-1"><GitBranch size={13} /> Code source <ExternalLink size={11} /></a>}
+            {service.homepage && <a href={safeHref(service.homepage)} target="_blank" rel="noopener noreferrer" className="text-sm text-acc flex items-center gap-1"><Globe size={13} /> Site web <ExternalLink size={11} /></a>}
+            {service.repository && <a href={safeHref(service.repository)} target="_blank" rel="noopener noreferrer" className="text-sm text-acc flex items-center gap-1"><GitBranch size={13} /> Code source <ExternalLink size={11} /></a>}
           </div>
         </div>
       </div>

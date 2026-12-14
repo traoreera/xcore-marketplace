@@ -12,6 +12,22 @@ from xcore.sdk import task
 logger = logging.getLogger("hub.xservices.tasks")
 
 
+def _http_url(value) -> str | None:
+    """URL http(s) du manifeste, sinon None : ces champs finissent dans un
+    <a href> côté frontend (un `javascript:` y serait un XSS stocké)."""
+    from urllib.parse import urlsplit
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parts = urlsplit(value.strip())
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        return None
+    return value.strip()
+
+
 def _extract_service_yaml_meta(zip_path: Path) -> dict:
     """Extrait name/description/entry_class/homepage/repository de service.yaml dans le ZIP."""
     import zipfile
@@ -38,8 +54,8 @@ def _extract_service_yaml_meta(zip_path: Path) -> dict:
             return {
                 "description": data.get("description") or None,
                 "entry_class": data.get("entry_class") or data.get("module") or None,
-                "homepage": data.get("homepage") or data.get("home_url") or None,
-                "repository": data.get("repository") or data.get("repo") or None,
+                "homepage": _http_url(data.get("homepage") or data.get("home_url")),
+                "repository": _http_url(data.get("repository") or data.get("repo")),
             }
     except Exception as exc:
         logger.warning("[task] Impossible d'extraire service.yaml meta : %s", exc)

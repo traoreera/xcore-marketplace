@@ -1,3 +1,4 @@
+import { safeHref } from '../../utils/url'
 import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -336,7 +337,7 @@ export default function PluginEditPage() {
               <button className="btn btn-secondary btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => navigate(`/plugins/${plugin.slug}`)}><ExternalLink size={13} /> Voir la fiche publique</button>
               <button className="btn btn-secondary btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => navigate('/dashboard')}><Activity size={13} /> Nouvelle soumission</button>
               {plugin.repository && (
-                <a href={plugin.repository} target="_blank" rel="noopener noreferrer" className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start', textDecoration: 'none' }}>
+                <a href={safeHref(plugin.repository)} target="_blank" rel="noopener noreferrer" className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start', textDecoration: 'none' }}>
                   <GitBranch size={13} /> Ouvrir le repository
                 </a>
               )}

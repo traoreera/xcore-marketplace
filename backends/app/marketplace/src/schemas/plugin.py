@@ -3,9 +3,26 @@ from __future__ import annotations
 from datetime import datetime
 from typing import List, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .category import CategoryOut
+
+
+def _http_url_or_none(value: Optional[str]) -> Optional[str]:
+    """homepage/repository sont rendus en <a href> : seules les URL http(s)
+    sont acceptées (un `javascript:` permettait un XSS stocké)."""
+    from urllib.parse import urlsplit
+
+    if value is None or not value.strip():
+        return None
+    cleaned = value.strip()
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError as exc:
+        raise ValueError("URL invalide") from exc
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        raise ValueError("Seules les URL http(s) sont acceptées")
+    return cleaned
 
 
 class PluginCreate(BaseModel):
@@ -15,6 +32,11 @@ class PluginCreate(BaseModel):
     repository: Optional[str] = None
     category_ids: List[str] = []
     visibility: str = "public"
+
+    @field_validator("homepage", "repository")
+    @classmethod
+    def _check_urls(cls, value: Optional[str]) -> Optional[str]:
+        return _http_url_or_none(value)
 
     @model_validator(mode="after")
     def validate_visibility(self) -> "PluginCreate":
@@ -47,6 +69,11 @@ class PluginUpdate(BaseModel):
     homepage: Optional[str] = None
     repository: Optional[str] = None
     visibility: Optional[str] = None
+
+    @field_validator("homepage", "repository")
+    @classmethod
+    def _check_urls(cls, value: Optional[str]) -> Optional[str]:
+        return _http_url_or_none(value)
 
 
 class PluginAdminUpdate(BaseModel):
