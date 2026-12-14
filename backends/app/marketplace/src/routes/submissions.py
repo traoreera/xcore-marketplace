@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
 import tempfile
 from pathlib import Path
 from typing import Any, List, Optional
@@ -10,9 +9,12 @@ from typing import Any, List, Optional
 logger = logging.getLogger("hub.marketplace.submissions")
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from xcore.kernel.api import AuthPayload, get_current_user
 from xcore.sdk import require_permission
+
+from middleware.upload_size import save_upload_limited
 
 from sandbox import SandboxLimits
 
@@ -24,6 +26,7 @@ from ..schemas.submission import SubmissionOut
 # Répertoire persistant pour les ZIPs en attente de traitement
 _UPLOAD_DIR = Path(tempfile.gettempdir()) / "xcore_submissions"
 _UPLOAD_DIR.mkdir(exist_ok=True)
+_MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # même limite que middleware/upload_size
 
 
 def submissions_router(
@@ -71,9 +74,17 @@ def submissions_router(
             )
 
         # Sauvegarde le ZIP dans un dossier persistant (le worker y accède)
-        zip_path = _UPLOAD_DIR / f"{user['sub']}_{file.filename}"
-        with zip_path.open("wb") as f:
-            shutil.copyfileobj(file.file, f)
+        # Écriture par blocs, hors de la boucle asyncio, avec un nom unique et
+        # une limite de taille (en plus du middleware upload_size).
+        try:
+            zip_path = await run_in_threadpool(
+                save_upload_limited, file, _UPLOAD_DIR, user["sub"], _MAX_UPLOAD_BYTES
+            )
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"Fichier trop volumineux. Maximum autorisé : {_MAX_UPLOAD_BYTES // (1024 * 1024)} MB.",
+            )
 
         # Crée la soumission en DB avec status "pending" — répond immédiatement
         async with db.session() as session:
