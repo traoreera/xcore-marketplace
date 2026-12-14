@@ -375,6 +375,8 @@ async def _run_pipeline(
                         "submission_id": submission_id,
                     },
                 )
+            # Aucune relance n'est programmée : le ZIP ne resservira pas.
+            zip_path.unlink(missing_ok=True)
             raise
 
     try:
