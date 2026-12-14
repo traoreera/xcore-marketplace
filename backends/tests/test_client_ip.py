@@ -36,3 +36,10 @@ def test_rotating_forwarded_header_does_not_bypass_rate_limit():
         for i in range(5)
     ]
     assert codes == [200, 200, 200, 429, 429]
+
+
+def test_trust_any_peer_reads_only_the_proxy_added_hop(monkeypatch):
+    monkeypatch.setenv("TRUSTED_PROXIES", "*")
+    # Le client a forgé "6.6.6.6" ; le proxy (Vercel) a ajouté l'IP réelle à droite.
+    assert client_ip("76.76.21.1", "6.6.6.6, 198.51.100.7") == "198.51.100.7"
+    assert client_ip("76.76.21.1", None) == "76.76.21.1"

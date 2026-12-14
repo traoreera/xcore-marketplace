@@ -9,7 +9,9 @@ première adresse restante est celle du client.
 
 Proxies de confiance : loopback et réseaux privés (proxy dans le même
 réseau Docker/VPC), plus les réseaux de la variable d'environnement
-TRUSTED_PROXIES (CIDR séparés par des virgules).
+TRUSTED_PROXIES (CIDR séparés par des virgules). TRUSTED_PROXIES=* est
+réservé au cas où l'API n'est accessible qu'à travers un proxy aux IP
+variables (Vercel) : seule l'adresse ajoutée par ce proxy est lue.
 """
 
 from __future__ import annotations
@@ -40,6 +42,13 @@ def _trusted_networks() -> tuple[ipaddress._BaseNetwork, ...]:
     return tuple(nets)
 
 
+def _trust_any_peer() -> bool:
+    """TRUSTED_PROXIES=* : l'API n'est joignable QUE via un proxy (ex. Vercel,
+    dont les IP ne sont pas fixes). On fait alors confiance au pair direct et
+    on lit uniquement l'adresse que ce proxy a ajoutée (la plus à droite)."""
+    return os.environ.get("TRUSTED_PROXIES", "").strip() == "*"
+
+
 def _is_trusted(ip: str) -> bool:
     try:
         addr = ipaddress.ip_address(ip)
@@ -52,9 +61,11 @@ def client_ip(peer: str | None, forwarded_for: str | None) -> str:
     """IP du client à partir de l'adresse du pair TCP et de X-Forwarded-For."""
     if not peer:
         return "unknown"
-    if not forwarded_for or not _is_trusted(peer):
+    hops = [h.strip() for h in (forwarded_for or "").split(",") if h.strip()]
+    if hops and _trust_any_peer():
+        return hops[-1]
+    if not hops or not _is_trusted(peer):
         return peer
-    hops = [h.strip() for h in forwarded_for.split(",") if h.strip()]
     for hop in reversed(hops):
         if not _is_trusted(hop):
             return hop

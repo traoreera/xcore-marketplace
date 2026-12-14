@@ -27,6 +27,13 @@ def _trusted_networks() -> tuple:
     return tuple(nets)
 
 
+def _trust_any_peer() -> bool:
+    """TRUSTED_PROXIES=* : l'API n'est joignable QUE via un proxy (ex. Vercel,
+    dont les IP ne sont pas fixes). On fait alors confiance au pair direct et
+    on lit uniquement l'adresse que ce proxy a ajoutée (la plus à droite)."""
+    return os.environ.get("TRUSTED_PROXIES", "").strip() == "*"
+
+
 def _is_trusted(ip: str) -> bool:
     try:
         addr = ipaddress.ip_address(ip)
@@ -43,10 +50,15 @@ def get_client_ip(request: Request) -> str:
     peer = request.client.host if request.client else None
     if not peer:
         return "unknown"
-    forwarded = request.headers.get("x-forwarded-for")
-    if not forwarded or not _is_trusted(peer):
+    hops = [
+        h.strip()
+        for h in (request.headers.get("x-forwarded-for") or "").split(",")
+        if h.strip()
+    ]
+    if hops and _trust_any_peer():
+        return hops[-1]
+    if not hops or not _is_trusted(peer):
         return peer
-    hops = [h.strip() for h in forwarded.split(",") if h.strip()]
     for hop in reversed(hops):
         if not _is_trusted(hop):
             return hop
